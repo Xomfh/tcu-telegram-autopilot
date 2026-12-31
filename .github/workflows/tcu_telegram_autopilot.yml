@@ -1,0 +1,58 @@
+name: TCU Telegram Autopilot
+
+on:
+  schedule:
+    # 09:00 AM IST, 01:30 PM IST, and 06:00 PM IST daily
+    - cron: "30 3 * * *"
+    - cron: "0 8 * * *"
+    - cron: "30 12 * * *"
+  workflow_dispatch:
+    inputs:
+      force_latest:
+        description: "Send latest poster from each category (results, postponements, timetable, news)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install Playwright Chromium browser
+        run: playwright install --with-deps chromium
+
+      - name: Run TCU All-Updates Autopilot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "${{ github.event.inputs.force_latest }}" = "true" ]; then
+            python run_autopilot.py --force-latest
+          else
+            python run_autopilot.py
+          fi
+
+      - name: Commit updated seen state
+        run: |
+          if ! git diff --quiet state/seen.json 2>/dev/null || [ -n "$(git status --porcelain state/seen.json)" ]; then
+            git config user.name "tcu-autopilot-bot"
+            git config user.email "tcu-autopilot-bot@users.noreply.github.com"
+            git add state/seen.json
+            git commit -m "chore: update seen CU updates"
+            git push
+          fi
