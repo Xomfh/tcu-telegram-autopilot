@@ -36,6 +36,14 @@ def _parse_collaborators() -> List[str]:
     return users[:3]
 
 
+def _parse_tag_users() -> List[str]:
+    raw = os.environ.get("INSTAGRAM_TAG_USERS", "").strip()
+    if not raw:
+        return []
+    users = [u.strip().lstrip("@") for u in raw.split(",") if u.strip().lstrip("@")]
+    return users[:10]
+
+
 def _wait_for_url(url: str, max_wait_s: int = 30) -> None:
     deadline = time.time() + max_wait_s
     while time.time() < deadline:
@@ -62,6 +70,7 @@ def _create_container(
     image_url: str,
     caption: str,
     collaborators: List[str],
+    tag_users: List[str] | None = None,
 ) -> str:
     endpoint = f"{_api_base(token)}/{ig_user_id}/media"
     data = {
@@ -71,6 +80,9 @@ def _create_container(
     }
     if collaborators:
         data["collaborators"] = json.dumps(collaborators)
+    if tag_users:
+        tags_payload = [{"username": u, "x": 0.5, "y": 0.5} for u in tag_users]
+        data["user_tags"] = json.dumps(tags_payload)
 
     resp = requests.post(endpoint, data=data, timeout=45)
     try:
@@ -179,6 +191,15 @@ def _resolve_ig_user_id(ig_user_id: str, token: str) -> str:
     return ig_user_id
 
 
+def _append_mentions(caption: str, tag_users: List[str]) -> str:
+    if not tag_users:
+        return caption
+    missing = [f"@{u}" for u in tag_users if f"@{u.lower()}" not in caption.lower()]
+    if not missing:
+        return caption
+    return f"{caption.rstrip()}\n\n{' '.join(missing)}"
+
+
 def publish_image_to_instagram(image_url: str, caption: str) -> str:
     token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
     ig_user_id = os.environ.get("INSTAGRAM_USER_ID", "").strip()
@@ -187,24 +208,47 @@ def publish_image_to_instagram(image_url: str, caption: str) -> str:
 
     _wait_for_url(image_url)
     collaborators = _parse_collaborators()
+    tag_users = _parse_tag_users()
+    ig_caption = _append_mentions(caption, tag_users)
 
+    # Resolve real IG Business Account ID up front when needed
     resolved_id = ig_user_id
-    try:
-        creation_id = _create_container(resolved_id, token, image_url, caption, collaborators)
-    except RuntimeError as exc:
-        msg = str(exc).lower()
-        if "does not exist" in msg or "unsupported post request" in msg or "missing permissions" in msg:
-            candidate = _resolve_ig_user_id(ig_user_id, token)
-            if candidate != ig_user_id:
-                resolved_id = candidate
-                creation_id = _create_container(resolved_id, token, image_url, caption, collaborators)
-            else:
-                raise
-        elif collaborators:
-            print(f"[WARN] Collab invite failed ({exc}); retrying post WITHOUT collaborator...")
-            creation_id = _create_container(resolved_id, token, image_url, caption, [])
-        else:
-            raise
+    attempts = [(collaborators, tag_users)]
+    if collaborators and tag_users:
+        attempts.append((collaborators, []))
+        attempts.append(([], tag_users))
+    if collaborators or tag_users:
+        attempts.append(([], []))
+
+    creation_id = None
+    last_exc: Exception | None = None
+    for idx, (collab_try, tags_try) in enumerate(attempts):
+        try:
+            creation_id = _create_container(resolved_id, token, image_url, ig_caption, collab_try, tags_try)
+            if collab_try or tags_try:
+                print(f"[INFO] Created IG container with collab={collab_try}, tags={tags_try}")
+            break
+        except RuntimeError as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            if idx == 0 and ("does not exist" in msg or "unsupported post request" in msg or "missing permissions" in msg):
+                candidate = _resolve_ig_user_id(ig_user_id, token)
+                if candidate != resolved_id:
+                    resolved_id = candidate
+                    # Retry immediately with resolved ID and full options
+                    try:
+                        creation_id = _create_container(resolved_id, token, image_url, ig_caption, collab_try, tags_try)
+                        if collab_try or tags_try:
+                            print(f"[INFO] Created IG container with collab={collab_try}, tags={tags_try}")
+                        break
+                    except RuntimeError as inner_exc:
+                        last_exc = inner_exc
+                        print(f"[WARN] Full options failed after ID resolve ({inner_exc}); trying fallback...")
+                        continue
+            print(f"[WARN] Attempt with collab={collab_try}, tags={tags_try} failed ({exc}); trying fallback...")
+
+    if creation_id is None:
+        raise last_exc or RuntimeError("Failed to create Instagram media container.")
 
     _wait_for_container(creation_id, token)
     media_id = _publish_container(resolved_id, token, creation_id)
