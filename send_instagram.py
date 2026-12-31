@@ -123,6 +123,62 @@ def _publish_container(ig_user_id: str, token: str, creation_id: str) -> str:
     return str(payload["id"])
 
 
+def _resolve_ig_user_id(ig_user_id: str, token: str) -> str:
+    """Resolve the real IG Business Account ID if the user pasted a FB Page ID or User ID."""
+    base = _api_base(token)
+    if token.startswith("IG"):
+        try:
+            r = requests.get(f"{base}/me", params={"fields": "id,username", "access_token": token}, timeout=20)
+            p = r.json()
+            if r.status_code == 200 and p.get("id"):
+                if str(p["id"]) != ig_user_id:
+                    print("[INFO] Resolved IG User ID via /me (Instagram Login token).")
+                return str(p["id"])
+        except Exception:
+            pass
+        return ig_user_id
+
+    # 1) Check if supplied ID is actually a Facebook Page ID with a linked IG Business Account
+    try:
+        r = requests.get(
+            f"{base}/{ig_user_id}",
+            params={"fields": "id,instagram_business_account", "access_token": token},
+            timeout=20,
+        )
+        p = r.json()
+        linked = p.get("instagram_business_account", {}).get("id") if isinstance(p, dict) else None
+        if linked:
+            print("[INFO] Supplied INSTAGRAM_USER_ID was a Facebook Page ID — resolved linked IG Business Account.")
+            return str(linked)
+    except Exception:
+        pass
+
+    # 2) Try /me/accounts to find the first linked IG Business Account
+    try:
+        r = requests.get(
+            f"{base}/me/accounts",
+            params={"fields": "name,instagram_business_account", "access_token": token},
+            timeout=20,
+        )
+        p = r.json()
+        if r.status_code == 200 and isinstance(p, dict):
+            pages = p.get("data", [])
+            with_ig = [pg for pg in pages if pg.get("instagram_business_account", {}).get("id")]
+            if with_ig:
+                chosen = with_ig[0]
+                resolved = str(chosen["instagram_business_account"]["id"])
+                print(f"[INFO] Found {len(with_ig)} linked IG Business Account(s) via /me/accounts; using '{chosen.get('name', 'page')}'.")
+                return resolved
+            print(f"[WARN] /me/accounts returned {len(pages)} Facebook Page(s), but NONE have a linked instagram_business_account.")
+        else:
+            err = p.get("error", {}).get("message", p) if isinstance(p, dict) else p
+            print(f"[WARN] /me/accounts check returned ({r.status_code}): {err}")
+    except Exception as exc:
+        print(f"[WARN] Could not auto-resolve IG account ID: {type(exc).__name__}")
+
+    return ig_user_id
+
+
 def publish_image_to_instagram(image_url: str, caption: str) -> str:
     token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
     ig_user_id = os.environ.get("INSTAGRAM_USER_ID", "").strip()
@@ -132,17 +188,26 @@ def publish_image_to_instagram(image_url: str, caption: str) -> str:
     _wait_for_url(image_url)
     collaborators = _parse_collaborators()
 
+    resolved_id = ig_user_id
     try:
-        creation_id = _create_container(ig_user_id, token, image_url, caption, collaborators)
+        creation_id = _create_container(resolved_id, token, image_url, caption, collaborators)
     except RuntimeError as exc:
-        if collaborators:
+        msg = str(exc).lower()
+        if "does not exist" in msg or "unsupported post request" in msg or "missing permissions" in msg:
+            candidate = _resolve_ig_user_id(ig_user_id, token)
+            if candidate != ig_user_id:
+                resolved_id = candidate
+                creation_id = _create_container(resolved_id, token, image_url, caption, collaborators)
+            else:
+                raise
+        elif collaborators:
             print(f"[WARN] Collab invite failed ({exc}); retrying post WITHOUT collaborator...")
-            creation_id = _create_container(ig_user_id, token, image_url, caption, [])
+            creation_id = _create_container(resolved_id, token, image_url, caption, [])
         else:
             raise
 
     _wait_for_container(creation_id, token)
-    media_id = _publish_container(ig_user_id, token, creation_id)
+    media_id = _publish_container(resolved_id, token, creation_id)
     return media_id
 
 
