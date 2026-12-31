@@ -1,0 +1,177 @@
+"""Publish TCU 1080x1440 JPEG posters to Instagram via official Meta Graph API.
+
+Supports optional collaborator invite (via INSTAGRAM_COLLABORATOR secret).
+If Meta rejects the collaborator field (e.g. private account or unsupported
+username), it automatically retries publishing without collaborators so the
+post still goes live cleanly.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import List
+
+import requests
+
+GRAPH_VERSION = os.environ.get("INSTAGRAM_GRAPH_VERSION", "v21.0").strip() or "v21.0"
+
+
+def is_instagram_configured() -> bool:
+    return all(
+        os.environ.get(k, "").strip()
+        for k in ("INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USER_ID")
+    )
+
+
+def _parse_collaborators() -> List[str]:
+    raw = os.environ.get("INSTAGRAM_COLLABORATOR", "").strip()
+    if not raw:
+        return []
+    users = [u.strip().lstrip("@") for u in raw.split(",") if u.strip().lstrip("@")]
+    # Meta limits collab invites (keep max 3 to be safe)
+    return users[:3]
+
+
+def _wait_for_url(url: str, max_wait_s: int = 30) -> None:
+    deadline = time.time() + max_wait_s
+    while time.time() < deadline:
+        try:
+            r = requests.head(url, timeout=10, allow_redirects=True)
+            if r.status_code == 200:
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"Public image URL was not reachable in time: {url}")
+
+
+def _create_container(
+    ig_user_id: str,
+    token: str,
+    image_url: str,
+    caption: str,
+    collaborators: List[str],
+) -> str:
+    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{ig_user_id}/media"
+    data = {
+        "image_url": image_url,
+        "caption": caption[:2200],
+        "access_token": token,
+    }
+    if collaborators:
+        data["collaborators"] = json.dumps(collaborators)
+
+    resp = requests.post(endpoint, data=data, timeout=45)
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = {"raw": resp.text[:300]}
+
+    if resp.status_code not in (200, 201) or "id" not in payload:
+        err = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
+        raise RuntimeError(f"Instagram container error ({resp.status_code}): {err}")
+    return str(payload["id"])
+
+
+def _wait_for_container(creation_id: str, token: str, max_wait_s: int = 60) -> None:
+    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{creation_id}"
+    deadline = time.time() + max_wait_s
+    while time.time() < deadline:
+        resp = requests.get(
+            endpoint,
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=20,
+        )
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = {}
+        code = payload.get("status_code", "")
+        if code in ("FINISHED", ""):
+            return
+        if code in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram container failed: {payload}")
+        time.sleep(3)
+    raise RuntimeError(f"Timed out waiting for Instagram container {creation_id}")
+
+
+def _publish_container(ig_user_id: str, token: str, creation_id: str) -> str:
+    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{ig_user_id}/media_publish"
+    resp = requests.post(
+        endpoint,
+        data={"creation_id": creation_id, "access_token": token},
+        timeout=45,
+    )
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = {"raw": resp.text[:300]}
+    if resp.status_code not in (200, 201) or "id" not in payload:
+        err = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
+        raise RuntimeError(f"Instagram publish error ({resp.status_code}): {err}")
+    return str(payload["id"])
+
+
+def publish_image_to_instagram(image_url: str, caption: str) -> str:
+    token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    ig_user_id = os.environ.get("INSTAGRAM_USER_ID", "").strip()
+    if not token or not ig_user_id:
+        raise RuntimeError("Missing INSTAGRAM_ACCESS_TOKEN or INSTAGRAM_USER_ID.")
+
+    _wait_for_url(image_url)
+    collaborators = _parse_collaborators()
+
+    try:
+        creation_id = _create_container(ig_user_id, token, image_url, caption, collaborators)
+    except RuntimeError as exc:
+        if collaborators:
+            print(f"[WARN] Collab invite failed ({exc}); retrying post WITHOUT collaborator...")
+            creation_id = _create_container(ig_user_id, token, image_url, caption, [])
+        else:
+            raise
+
+    _wait_for_container(creation_id, token)
+    media_id = _publish_container(ig_user_id, token, creation_id)
+    return media_id
+
+
+def main(manifest_path: str) -> int:
+    if not is_instagram_configured():
+        print("Instagram secrets not set — skipping Instagram publish.")
+        return 0
+
+    mp = Path(manifest_path)
+    if not mp.exists():
+        print("No pending Instagram manifest found.")
+        return 0
+
+    entries = json.loads(mp.read_text(encoding="utf-8"))
+    if not entries:
+        print("No Instagram posts queued.")
+        return 0
+
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    branch = os.environ.get("GITHUB_REF_NAME", "main").strip() or "main"
+    if not repo:
+        raise RuntimeError("GITHUB_REPOSITORY env var is required to build public image URL.")
+
+    for idx, entry in enumerate(entries, start=1):
+        rel_path = entry["image_rel_path"].lstrip("/")
+        image_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
+        caption = entry["caption"]
+        print(f"[{idx}/{len(entries)}] Publishing to Instagram: {rel_path}")
+        media_id = publish_image_to_instagram(image_url, caption)
+        print(f"Published to Instagram! Media ID: {media_id}")
+        # Polite gap between posts
+        if idx < len(entries):
+            time.sleep(4)
+    return 0
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else "output/pending_ig.json"
+    raise SystemExit(main(arg))

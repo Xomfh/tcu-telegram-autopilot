@@ -2,10 +2,8 @@ name: TCU Telegram Autopilot
 
 on:
   schedule:
-    # 09:00 AM IST, 01:30 PM IST, and 06:00 PM IST daily
-    - cron: "30 3 * * *"
-    - cron: "0 8 * * *"
-    - cron: "30 12 * * *"
+    # Check every 15 minutes (GitHub Actions best-effort free schedule)
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       force_latest:
@@ -17,6 +15,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: tcu-autopilot
+  cancel-in-progress: false
 
 jobs:
   check-and-send:
@@ -33,16 +35,31 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
+      - name: Fast check for new CU updates
+        id: check
+        run: |
+          if [ "${{ github.event.inputs.force_latest }}" = "true" ]; then
+            echo "has_updates=true" >> "$GITHUB_OUTPUT"
+            echo "Force latest enabled — proceeding to render & send."
+          else
+            python run_autopilot.py --check-only
+          fi
+
       - name: Install Playwright Chromium browser
+        if: steps.check.outputs.has_updates == 'true'
         run: playwright install --with-deps chromium
 
       - name: Run TCU All-Updates Autopilot
+        if: steps.check.outputs.has_updates == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WHATSAPP_ACCESS_TOKEN: ${{ secrets.WHATSAPP_ACCESS_TOKEN }}
           WHATSAPP_PHONE_NUMBER_ID: ${{ secrets.WHATSAPP_PHONE_NUMBER_ID }}
           WHATSAPP_TO: ${{ secrets.WHATSAPP_TO }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          INSTAGRAM_COLLABORATOR: ${{ secrets.INSTAGRAM_COLLABORATOR }}
         run: |
           if [ "${{ github.event.inputs.force_latest }}" = "true" ]; then
             python run_autopilot.py --force-latest
@@ -50,12 +67,23 @@ jobs:
             python run_autopilot.py
           fi
 
-      - name: Commit updated seen state
+      - name: Commit public images and seen state
+        if: steps.check.outputs.has_updates == 'true'
         run: |
-          if ! git diff --quiet state/seen.json 2>/dev/null || [ -n "$(git status --porcelain state/seen.json)" ]; then
+          if [ -n "$(git status --porcelain state/seen.json published_images/ 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            git add state/seen.json
-            git commit -m "chore: update seen CU updates"
+            git add state/seen.json published_images/ 2>/dev/null || git add state/seen.json
+            git commit -m "chore: update seen CU updates and published images"
             git push
           fi
+
+      - name: Publish queued posters to Instagram
+        if: steps.check.outputs.has_updates == 'true' && hashFiles('output/pending_ig.json') != ''
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          INSTAGRAM_COLLABORATOR: ${{ secrets.INSTAGRAM_COLLABORATOR }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: python send_instagram.py output/pending_ig.json

@@ -1,4 +1,4 @@
-"""Main runner for Troll Calicut University (TCU) ALL-UPDATES -> Telegram (+ optional WhatsApp) Autopilot."""
+"""Main runner for Troll Calicut University (TCU) ALL-UPDATES -> Telegram (+ optional WhatsApp & Instagram)."""
 
 from __future__ import annotations
 
@@ -8,14 +8,19 @@ import os
 from pathlib import Path
 from typing import List
 
+from PIL import Image
+
 from fetch_cu_updates import CuUpdate, fetch_all_updates
 from render_tcu_poster import build_caption, render_update_poster
+from send_instagram import is_instagram_configured
 from send_telegram import send_photo_to_telegram
 from send_whatsapp import is_whatsapp_configured, send_photo_to_whatsapp
 
 ROOT = Path(__file__).resolve().parent
 STATE_FILE = ROOT / "state" / "seen.json"
 OUTPUT_DIR = ROOT / "output"
+PUBLIC_IMG_DIR = ROOT / "published_images"
+IG_MANIFEST = OUTPUT_DIR / "pending_ig.json"
 
 
 def load_seen() -> set[str]:
@@ -37,6 +42,14 @@ def save_seen(seen_keys: set[str]) -> None:
     )
 
 
+def _save_instagram_jpeg(png_path: Path, item_id: str) -> str:
+    PUBLIC_IMG_DIR.mkdir(parents=True, exist_ok=True)
+    jpg_path = PUBLIC_IMG_DIR / f"{item_id}.jpg"
+    with Image.open(png_path) as im:
+        im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)
+    return f"published_images/{item_id}.jpg"
+
+
 def _pick_first_run(items: List[CuUpdate]) -> List[CuUpdate]:
     """On very first run, pick at most 1 newest item per major category (max 4) so chats aren't flooded."""
     chosen: List[CuUpdate] = []
@@ -52,16 +65,23 @@ def _pick_first_run(items: List[CuUpdate]) -> List[CuUpdate]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="TCU All-Updates Telegram & WhatsApp Autopilot")
+    parser = argparse.ArgumentParser(description="TCU All-Updates Telegram, WhatsApp & Instagram Autopilot")
     parser.add_argument("--dry-run", action="store_true", help="Render locally without sending")
+    parser.add_argument("--check-only", action="store_true", help="Only check for new updates without rendering")
     parser.add_argument("--force-latest", action="store_true", help="Send newest item per major category even if seen")
     parser.add_argument("--max-posts", type=int, default=6, help="Max new posters to send per run")
     args = parser.parse_args()
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    if not args.check_only and IG_MANIFEST.exists():
+        IG_MANIFEST.unlink()
+
     items: List[CuUpdate] = fetch_all_updates()
     if not items:
         print("No updates returned from University of Calicut portals.")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gf:
+                gf.write("has_updates=false\n")
         return 0
 
     seen = load_seen()
@@ -79,6 +99,14 @@ def main() -> int:
         new_items.sort(key=lambda x: 0 if x.category == "postponement" else 1)
         to_process = new_items[: args.max_posts]
 
+    if args.check_only:
+        has_new = bool(to_process)
+        print(f"Check-only result: {len(to_process)} new update(s) found.")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gf:
+                gf.write(f"has_updates={'true' if has_new else 'false'}\n")
+        return 0
+
     if not to_process:
         print("No new Calicut University updates found.")
         return 0
@@ -88,12 +116,14 @@ def main() -> int:
         and os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     )
     wa_enabled = is_whatsapp_configured()
-    if not args.dry_run and not tg_enabled and not wa_enabled:
-        raise RuntimeError("Neither Telegram nor WhatsApp credentials are configured.")
+    ig_enabled = is_instagram_configured()
+    if not args.dry_run and not tg_enabled and not wa_enabled and not ig_enabled:
+        raise RuntimeError("No delivery channel secrets are configured (Telegram/WhatsApp/Instagram).")
 
     if not args.dry_run:
-        print(f"Channels active — Telegram: {tg_enabled}, WhatsApp: {wa_enabled}")
+        print(f"Channels active — Telegram: {tg_enabled}, WhatsApp: {wa_enabled}, Instagram: {ig_enabled}")
 
+    pending_ig = []
     for idx, update in enumerate(to_process, start=1):
         img_path = OUTPUT_DIR / f"{update.item_id}.png"
         caption = build_caption(update.title, update.published_date, update.category, update.url)
@@ -102,7 +132,8 @@ def main() -> int:
         print(f"[{idx}/{len(to_process)}] Rendered [{update.category}] {img_path.name}")
 
         if args.dry_run:
-            print(f"DRY RUN — saved {update.item_id}_caption.txt")
+            rel_jpg = _save_instagram_jpeg(img_path, update.item_id)
+            print(f"DRY RUN — saved {update.item_id}_caption.txt & {rel_jpg}")
             continue
 
         delivered = False
@@ -117,14 +148,31 @@ def main() -> int:
                 print(f"Sent [{update.category}] {img_path.name} to WhatsApp!")
                 delivered = True
             except Exception as exc:
-                # If Telegram is active, don't fail the whole run on a WhatsApp 24h-window/token error
-                if tg_enabled:
-                    print(f"[WARN] WhatsApp send failed (Telegram succeeded): {exc}")
+                if tg_enabled or ig_enabled:
+                    print(f"[WARN] WhatsApp send failed (continuing): {exc}")
                 else:
                     raise
 
+        if ig_enabled:
+            rel_jpg = _save_instagram_jpeg(img_path, update.item_id)
+            pending_ig.append(
+                {
+                    "item_id": update.item_id,
+                    "image_rel_path": rel_jpg,
+                    "caption": caption,
+                }
+            )
+            delivered = True
+
         if delivered:
             seen.add(update.dedup_key)
+
+    if pending_ig:
+        IG_MANIFEST.write_text(
+            json.dumps(pending_ig, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"Queued {len(pending_ig)} JPEG poster(s) for Instagram publishing.")
 
     if not args.dry_run:
         save_seen(seen)
