@@ -498,6 +498,117 @@ def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: 
         return False
 
 
+def _maybe_render_and_upload_youtube(
+    pack_dir: Path,
+    mode: str,
+    label_date: str,
+    items: list[dict[str, str]],
+    dry_run: bool = False,
+) -> Optional[dict[str, str]]:
+    try:
+        from make_yt_video import build_yt_video
+        from upload_youtube import is_youtube_configured, upload_video_to_youtube
+    except Exception as exc:
+        print(f"[WARN] YouTube video modules unavailable: {type(exc).__name__}")
+        return None
+
+    if not is_youtube_configured():
+        print("[INFO] YouTube API secrets not set — skipping automatic video upload.")
+        return None
+
+    is_daily = mode == "daily"
+    thumb_path = pack_dir / "thumbnail_1280x720.png"
+    mp4_path = pack_dir / "news_video_16x9.mp4"
+    try:
+        build_yt_video(
+            items=items,
+            label_date=label_date,
+            mode=mode,
+            output_mp4=mp4_path,
+            thumbnail_path=thumb_path if thumb_path.exists() else None,
+        )
+        print(f"[INFO] Rendered 16:9 YouTube MP4: {mp4_path.name} ({mp4_path.stat().st_size // 1024} KB)")
+    except Exception as exc:
+        print(f"[WARN] 16:9 YouTube video render failed ({type(exc).__name__}: {exc})")
+        return None
+
+    if dry_run:
+        return {"video_id": "DRY_RUN", "watch_url": "", "monetization_url": "", "privacy": "private"}
+
+    first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
+    if is_daily:
+        title = f"Calicut University Daily News ({label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്"
+    else:
+        title = (
+            f"Calicut University Update: {first_short}"
+            if len(items) == 1
+            else f"Calicut University Latest {len(items)} Updates ({label_date}) | TCU"
+        )
+
+    bullets = "\n".join(f"• {it['title']} ({it['source']})" for it in items[:15])
+    description = (
+        f"{label_date}-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകളും ഔദ്യോഗിക അപ്ഡേറ്റുകളും!\n\n"
+        f"{bullets}\n\n"
+        "🔗 Official Portals:\n"
+        "• Results: https://results.uoc.ac.in/\n"
+        "• Notifications: https://pareekshabhavan.uoc.ac.in/?page=notifications\n"
+        "• Time Tables: https://pareekshabhavan.uoc.ac.in/?page=timetable\n"
+        "• Main Site: https://www.uoc.ac.in/index.php/see-all-news\n\n"
+        f"📚 Study material & WhatsApp groups (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!):\n{STUDY_GROUP_LINK}\n\n"
+        "📱 Telegram Channels:\n"
+        "• UG: https://t.me/Troll_Calicut_University\n"
+        "• PG / Entrance: https://t.me/UG_PG_Entrance_Assistance_TCU\n\n"
+        "#CalicutUniversity #CalicutUniversityNews #FYUGP #CUResults #TrollCalicutUniversity"
+    )
+    tags = [
+        "Calicut University", "Calicut University Daily News", "Calicut University News Today",
+        "Calicut University Updates", "Calicut University Results", "Calicut University Exam",
+        "FYUGP", "CDOE Calicut University", "UOC News", "Pareeksha Bhavan",
+        "Troll Calicut University", "TCU", "കാലിക്കറ്റ് സർവകലാശാല",
+    ]
+    try:
+        res = upload_video_to_youtube(
+            video_path=mp4_path,
+            title=title,
+            description=description,
+            tags=tags,
+            thumbnail_path=thumb_path if thumb_path.exists() else None,
+        )
+        print(
+            f"[INFO] Uploaded YouTube 16:9 video! ID={res['video_id']} "
+            f"privacy={res['privacy']} thumb={res['thumbnail_uploaded']}"
+        )
+        return res
+    except Exception as exc:
+        print(f"[WARN] YouTube upload failed ({type(exc).__name__}: {exc})")
+        return None
+
+
+def _notify_yt_uploaded(yt_res: dict[str, str], label_date: str, mode: str) -> None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id or not yt_res.get("video_id") or yt_res["video_id"] == "DRY_RUN":
+        return
+    label = "9:00 AM Daily News" if mode == "daily" else "Latest Update"
+    msg = (
+        f"✅ YouTube 16:9 വീഡിയോ അപ്ലോഡ് ചെയ്തു! ({label} — {label_date})\n"
+        f"• Privacy: {yt_res['privacy']}\n"
+        f"• Custom Thumbnail: {'Uploaded ✅' if yt_res.get('thumbnail_uploaded') == 'true' else 'Check Studio'}\n"
+        "• AI Disclosure: ON ✅\n"
+        "• Format: Regular 16:9 Video (Short അല്ല)\n\n"
+        f"💰 Monetization ON → Public ആക്കാൻ:\n{yt_res['monetization_url']}\n\n"
+        f"🎬 Video Link:\n{yt_res['watch_url']}"
+    )
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": msg, "disable_web_page_preview": True},
+            timeout=20,
+        )
+    except Exception:
+        pass
+
+
 def run_daily_9am(state: dict[str, Any], force: bool = False, dry_run: bool = False) -> int:
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
@@ -539,6 +650,9 @@ def run_daily_9am(state: dict[str, Any], force: bool = False, dry_run: bool = Fa
     print(f"[INFO] Built Daily 9 AM YouTube pack: {pack_dir} ({len(news_items)} news + {len(official_items)} official = {len(deduped)} unique)")
     if not dry_run:
         send_pack_to_telegram_dm(pack_dir, "daily", y_str, len(deduped))
+        yt_res = _maybe_render_and_upload_youtube(pack_dir, "daily", y_str, deduped, dry_run=False)
+        if yt_res:
+            _notify_yt_uploaded(yt_res, y_str, "daily")
         state["last_daily_date"] = today_str
         state["last_daily_count"] = len(deduped)
         _save_yt_state(state)
@@ -562,6 +676,9 @@ def run_instant_batch(batch_path: Path, dry_run: bool = False) -> int:
     print(f"[INFO] Built Instant Update YouTube pack: {pack_dir} ({len(items)} item(s))")
     if not dry_run:
         send_pack_to_telegram_dm(pack_dir, "instant", label_date, len(items))
+        yt_res = _maybe_render_and_upload_youtube(pack_dir, "instant", label_date, items, dry_run=False)
+        if yt_res:
+            _notify_yt_uploaded(yt_res, label_date, "instant")
     return 0
 
 

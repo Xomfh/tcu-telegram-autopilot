@@ -111,10 +111,14 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python auto_reply.py
 
-      - name: Generate YouTube Daily News (9 AM IST) & Update Video Pack
+      - name: Generate & Upload YouTube 16:9 Daily News & Update Video
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_PRIVACY_STATUS: ${{ secrets.YT_PRIVACY_STATUS }}
         run: |
           if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ]; then
             python youtube_news_pack.py --daily-force
