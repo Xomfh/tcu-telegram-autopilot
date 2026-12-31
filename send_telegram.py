@@ -27,8 +27,11 @@ def send_photo_to_telegram(image_path: Path, caption: str) -> dict:
             files={"photo": (image_path.name, img, "image/png")},
             timeout=30,
         )
-    resp.raise_for_status()
-    payload = resp.json()
-    if not payload.get("ok"):
-        raise RuntimeError(f"Telegram API error: {payload}")
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = {"ok": False, "status_code": resp.status_code, "raw": resp.text[:300]}
+    if resp.status_code != 200 or not payload.get("ok"):
+        desc = payload.get("description", payload)
+        raise RuntimeError(f"Telegram API error ({resp.status_code}): {desc}")
     return payload
