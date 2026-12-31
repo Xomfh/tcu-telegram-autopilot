@@ -50,9 +50,15 @@ jobs:
           else
             python run_autopilot.py --check-only
           fi
+          NOW_IST_HM=$(TZ=Asia/Kolkata date +%H%M)
+          if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ] || { [ "$NOW_IST_HM" -ge 900 ] && [ "$NOW_IST_HM" -le 949 ]; }; then
+            echo "need_yt_thumb=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_yt_thumb=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install Playwright Chromium browser
-        if: steps.check.outputs.has_updates == 'true'
+        if: steps.check.outputs.has_updates == 'true' || steps.check.outputs.need_yt_thumb == 'true'
         run: playwright install --with-deps chromium
 
       - name: Run TCU All-Updates Autopilot

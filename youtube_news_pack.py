@@ -418,6 +418,31 @@ def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) ->
     ]
     (pack_dir / "youtube_pack.md").write_text("\n".join(yt_md), encoding="utf-8")
     (pack_dir / "items.json").write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # 4. Render 1280x720 YouTube thumbnail matching the channel's broadcast style
+    thumb_path = pack_dir / "thumbnail_1280x720.png"
+    try:
+        from render_yt_thumbnail import render_yt_thumbnail
+
+        thumb_lines = [it["title"] for it in items[:4]]
+        date_badge = now_ist.strftime("%d %b %Y").upper()
+        try:
+            d_obj = datetime.strptime(label_date, "%Y-%m-%d")
+            date_badge = d_obj.strftime("%d %b %Y").upper()
+        except Exception:
+            pass
+        render_yt_thumbnail(
+            headlines=thumb_lines,
+            output_path=thumb_path,
+            top_label="CALICUT UNIVERSITY",
+            sub_label="DAILY NEWS" if is_daily else "LATEST UPDATE",
+            date_badge=date_badge,
+            style="navy",
+        )
+        print(f"[INFO] Rendered YouTube thumbnail: {thumb_path.name}")
+    except Exception as exc:
+        print(f"[WARN] Thumbnail render skipped ({type(exc).__name__}: {exc})")
+
     return pack_dir
 
 
@@ -433,7 +458,7 @@ def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: 
         f"{label} ({label_date})\n"
         f"ആകെ വാർത്തകൾ/അപ്ഡേറ്റുകൾ: {total} എണ്ണം\n"
         "ഫോർമാറ്റ്: Long-form Explainer (Short അല്ല)\n\n"
-        "താഴെ അയച്ചിട്ടുള്ള 3 ഫയലുകൾ Gemini Notebook / NotebookLM-ലും YouTube Studio-യിലും നേരെ കോപ്പി-പേസ്റ്റ് ചെയ്യാം.\n"
+        "താഴെ അയച്ചിട്ടുള്ള 1280×720 Thumbnail + 3 ഫയലുകൾ Gemini Notebook / NotebookLM-ലും YouTube Studio-യിലും നേരെ ഉപയോഗിക്കാം.\n"
         "YouTube Studio → Monetization ON ചെയ്യാൻ മറക്കരുത്!"
     )
     try:
@@ -442,6 +467,16 @@ def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: 
             json={"chat_id": chat_id, "text": msg, "disable_web_page_preview": True},
             timeout=20,
         )
+        thumb_path = pack_dir / "thumbnail_1280x720.png"
+        if thumb_path.exists():
+            with thumb_path.open("rb") as tf:
+                requests.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data={"chat_id": chat_id, "caption": f"YouTube Thumbnail (1280×720) — {label_date}"},
+                    files={"photo": ("thumbnail_1280x720.png", tf)},
+                    timeout=30,
+                )
+            time.sleep(0.5)
         for fname in ("notebooklm_source.md", "notebooklm_prompt.txt", "youtube_pack.md"):
             fpath = pack_dir / fname
             if not fpath.exists():
