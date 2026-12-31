@@ -1,4 +1,4 @@
-"""Render exact Troll Calicut University (TCU) 1080x1440 news & update posters."""
+"""Render exact Troll Calicut University (TCU) 1080x1440 single & grouped digest posters."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import html
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from playwright.async_api import async_playwright
 
@@ -19,6 +19,7 @@ CATEGORY_STYLE = {
         "h1": "പരീക്ഷാഫലം",
         "h2": "പ്രസിദ്ധീകരിച്ചു!",
         "pill": "results.uoc.ac.in",
+        "short": "RESULT",
         "note": "ഫലം പരിശോധിക്കാൻ results.uoc.ac.in സന്ദർശിക്കുക.",
         "tag_ml": "പുതിയ പരീക്ഷാഫലം പ്രസിദ്ധീകരിച്ചു! 📢",
         "hashtags": "#CalicutUniversity #CUResults #CUUpdates #CalicutUniversityResults #PareekshaBhavan",
@@ -27,6 +28,7 @@ CATEGORY_STYLE = {
         "h1": "പുനർമൂല്യനിർണയ",
         "h2": "ഫലം വന്നു!",
         "pill": "results.uoc.ac.in",
+        "short": "REVAL",
         "note": "പുതുക്കിയ ഫലം പരിശോധിക്കാൻ results.uoc.ac.in സന്ദർശിക്കുക.",
         "tag_ml": "പുനർമൂല്യനിർണയ / സ്ക്രൂട്ടിനി ഫലം വന്നു! 📢",
         "hashtags": "#CalicutUniversity #CUResults #RevaluationResult #CUUpdates #PareekshaBhavan",
@@ -35,6 +37,7 @@ CATEGORY_STYLE = {
         "h1": "പ്രധാന പരീക്ഷാ",
         "h2": "മാറ്റം / അറിയിപ്പ്!",
         "pill": "pareekshabhavan.uoc.ac.in",
+        "short": "ALERT",
         "note": "പരീക്ഷ മാറ്റിയതോ റദ്ദാക്കിയതോ സംബന്ധിച്ച ഔദ്യോഗിക വിവരം ഉറപ്പാക്കുക.",
         "tag_ml": "പരീക്ഷാ മാറ്റം / അടിയന്തര അറിയിപ്പ്! 🚨",
         "hashtags": "#CalicutUniversity #CUExamPostponed #CUUpdates #PareekshaBhavan #ExamAlert",
@@ -43,6 +46,7 @@ CATEGORY_STYLE = {
         "h1": "പരീക്ഷാ",
         "h2": "ടൈംടേബിൾ!",
         "pill": "pareekshabhavan.uoc.ac.in",
+        "short": "TIME TABLE",
         "note": "പൂർണ്ണ ടൈംടേബിൾ PDF pareekshabhavan.uoc.ac.in-ൽ ലഭ്യമാണ്.",
         "tag_ml": "പുതിയ പരീക്ഷാ ടൈംടേബിൾ പ്രസിദ്ധീകരിച്ചു! 📅",
         "hashtags": "#CalicutUniversity #CUTimeTable #CUExams #PareekshaBhavan #CUUpdates",
@@ -51,6 +55,7 @@ CATEGORY_STYLE = {
         "h1": "പരീക്ഷാഭവൻ",
         "h2": "നോട്ടിഫിക്കേഷൻ!",
         "pill": "pareekshabhavan.uoc.ac.in",
+        "short": "NOTICE",
         "note": "കൂടുതൽ വിവരങ്ങൾക്കും PDF-നും pareekshabhavan.uoc.ac.in സന്ദർശിക്കുക.",
         "tag_ml": "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ നോട്ടിഫിക്കേഷൻ! 🔔",
         "hashtags": "#CalicutUniversity #CUNotification #PareekshaBhavan #CUUpdates #UOCUpdates",
@@ -59,9 +64,34 @@ CATEGORY_STYLE = {
         "h1": "യൂണിവേഴ്സിറ്റി",
         "h2": "വാർത്ത!",
         "pill": "CALICUT UNIVERSITY",
+        "short": "NEWS",
         "note": "കൂടുതൽ വിവരങ്ങൾ uoc.ac.in വെബ്സൈറ്റിൽ ലഭ്യമാണ്.",
         "tag_ml": "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്ത! 📰",
         "hashtags": "#CalicutUniversity #CUNews #UOCUpdates #KeralaStudents #CUUpdates",
+    },
+}
+
+AUDIENCE_STYLE = {
+    "ug": {
+        "h1": "യുജി പുതിയ",
+        "h2": "അപ്ഡേറ്റുകൾ!",
+        "tag_ml": "UG പുതിയ അപ്ഡേറ്റുകൾ ഒരുമിച്ച്! 📢",
+        "hashtags": "#CalicutUniversity #CUUGUpdates #CUResults #CUUpdates #PareekshaBhavan",
+        "pill_suffix": "UG അപ്ഡേറ്റുകൾ",
+    },
+    "pg": {
+        "h1": "പിജി / എൻട്രൻസ്",
+        "h2": "അപ്ഡേറ്റുകൾ!",
+        "tag_ml": "PG / Entrance പുതിയ അപ്ഡേറ്റുകൾ ഒരുമിച്ച്! 📢",
+        "hashtags": "#CalicutUniversity #CUPGUpdates #CUEntrance #CUUpdates #PareekshaBhavan",
+        "pill_suffix": "PG അപ്ഡേറ്റുകൾ",
+    },
+    "general": {
+        "h1": "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി",
+        "h2": "പ്രധാന അറിയിപ്പുകൾ!",
+        "tag_ml": "പ്രധാന പൊതു അപ്ഡേറ്റുകൾ ഒരുമിച്ച്! 📢",
+        "hashtags": "#CalicutUniversity #CUNews #CUNotification #CUUpdates #UOCUpdates",
+        "pill_suffix": "അപ്ഡേറ്റുകൾ",
     },
 }
 
@@ -86,32 +116,16 @@ def _format_malayalam_date(raw_date: str) -> str:
     return raw_date.strip()
 
 
-def build_tcu_html(
-    headline_line1: str,
-    headline_line2: str,
-    body_text: str,
-    pill_text: str,
-    footer_note: str = "",
-    compact: bool = False,
-) -> str:
-    """Exact white-canvas / red-headline / black-body / yellow-pill / CU-gate-bottom TCU poster."""
+def _shorten_title(title: str, max_len: int) -> str:
+    t = re.sub(r"\s+", " ", title).strip()
+    if len(t) <= max_len:
+        return t
+    return t[: max_len - 3].rsplit(" ", 1)[0] + "..."
+
+
+def _base_shell(inner_html: str, extra_css: str) -> str:
     gate_uri = (ASSETS / "cu_gate.png").as_uri()
     logo_uri = (ASSETS / "tcu_logo_clean.png").as_uri()
-
-    text_len = len(body_text)
-    if text_len > 210:
-        hl_size, body_size, pill_size, note_size = "68px", "25px", "32px", "26px"
-    elif compact or text_len > 105:
-        hl_size, body_size, pill_size, note_size = "74px", "31px", "35px", "29px"
-    else:
-        hl_size, body_size, pill_size, note_size = "86px", "38px", "40px", "32px"
-
-    footer_html = (
-        f'<div class="extra-text">{html.escape(footer_note)}</div>'
-        if footer_note
-        else ""
-    )
-
     return f"""<!DOCTYPE html>
 <html lang="ml">
 <head>
@@ -169,7 +183,7 @@ def build_tcu_html(
     left: 0;
     right: 0;
     bottom: 0;
-    height: 540px;
+    height: 520px;
     z-index: 1;
     overflow: hidden;
   }}
@@ -179,7 +193,7 @@ def build_tcu_html(
     bottom: 0;
     width: 1080px;
     height: auto;
-    min-height: 540px;
+    min-height: 520px;
     object-fit: cover;
     object-position: center bottom;
     filter: contrast(1.03) saturate(1.06);
@@ -189,62 +203,11 @@ def build_tcu_html(
     top: 0;
     left: 0;
     right: 0;
-    height: 155px;
-    background: linear-gradient(180deg, #FFFFFF 0%, rgba(255,255,255,0.85) 35%, rgba(255,255,255,0) 100%);
+    height: 145px;
+    background: linear-gradient(180deg, #FFFFFF 0%, rgba(255,255,255,0.88) 38%, rgba(255,255,255,0) 100%);
     z-index: 2;
   }}
-  .content {{
-    position: absolute;
-    top: 155px;
-    left: 60px;
-    right: 60px;
-    bottom: 432px;
-    z-index: 5;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 24px;
-  }}
-  .headline {{
-    font-family: 'Noto Sans Malayalam', 'Poppins', sans-serif;
-    font-size: {hl_size};
-    font-weight: 900;
-    line-height: 1.18;
-    color: #DC1F26;
-    letter-spacing: -0.015em;
-  }}
-  .body-text {{
-    font-family: 'Noto Sans Malayalam', 'Poppins', sans-serif;
-    font-size: {body_size};
-    font-weight: 700;
-    line-height: 1.38;
-    color: #111111;
-    max-width: 950px;
-    word-break: break-word;
-  }}
-  .yellow-pill {{
-    display: inline-block;
-    background: #FFE600;
-    color: #111111;
-    font-family: 'Poppins', 'Noto Sans Malayalam', sans-serif;
-    font-size: {pill_size};
-    font-weight: 800;
-    line-height: 1.28;
-    padding: 15px 44px;
-    border-radius: 999px;
-    letter-spacing: 0.01em;
-    max-width: 940px;
-  }}
-  .extra-text {{
-    font-family: 'Noto Sans Malayalam', 'Poppins', sans-serif;
-    font-size: {note_size};
-    font-weight: 700;
-    line-height: 1.38;
-    color: #111111;
-    max-width: 900px;
-  }}
+  {extra_css}
 </style>
 </head>
 <body>
@@ -256,14 +219,7 @@ def build_tcu_html(
       </div>
       <img class="logo" src="{logo_uri}" alt="TCU Logo">
     </div>
-
-    <div class="content">
-      <div class="headline">{html.escape(headline_line1)}<br>{html.escape(headline_line2)}</div>
-      <div class="body-text">{html.escape(body_text)}</div>
-      <div class="yellow-pill">{html.escape(pill_text)}</div>
-      {footer_html}
-    </div>
-
+    {inner_html}
     <div class="gate-wrap">
       <img class="gate-img" src="{gate_uri}" alt="University of Calicut Gate">
       <div class="gate-sky-fade"></div>
@@ -274,6 +230,250 @@ def build_tcu_html(
 """
 
 
+def build_tcu_html(
+    headline_line1: str,
+    headline_line2: str,
+    body_text: str,
+    pill_text: str,
+    footer_note: str = "",
+    compact: bool = False,
+) -> str:
+    """Exact single-update white-canvas / red-headline / black-body / yellow-pill / CU-gate-bottom TCU poster."""
+    text_len = len(body_text)
+    if text_len > 210:
+        hl_size, body_size, pill_size, note_size = "68px", "25px", "32px", "26px"
+    elif compact or text_len > 105:
+        hl_size, body_size, pill_size, note_size = "74px", "31px", "35px", "29px"
+    else:
+        hl_size, body_size, pill_size, note_size = "86px", "38px", "40px", "32px"
+
+    footer_html = (
+        f'<div class="extra-text">{html.escape(footer_note)}</div>'
+        if footer_note
+        else ""
+    )
+    extra_css = f"""
+    .content {{
+      position: absolute;
+      top: 155px;
+      left: 60px;
+      right: 60px;
+      bottom: 432px;
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 24px;
+    }}
+    .headline {{
+      font-size: {hl_size};
+      font-weight: 900;
+      line-height: 1.18;
+      color: #DC1F26;
+      letter-spacing: -0.015em;
+    }}
+    .body-text {{
+      font-size: {body_size};
+      font-weight: 700;
+      line-height: 1.38;
+      color: #111111;
+      max-width: 950px;
+      word-break: break-word;
+    }}
+    .yellow-pill {{
+      display: inline-block;
+      background: #FFE600;
+      color: #111111;
+      font-family: 'Poppins', 'Noto Sans Malayalam', sans-serif;
+      font-size: {pill_size};
+      font-weight: 800;
+      line-height: 1.28;
+      padding: 15px 44px;
+      border-radius: 999px;
+      max-width: 940px;
+    }}
+    .extra-text {{
+      font-size: {note_size};
+      font-weight: 700;
+      line-height: 1.38;
+      color: #111111;
+      max-width: 900px;
+    }}
+    """
+    inner = f"""
+    <div class="content">
+      <div class="headline">{html.escape(headline_line1)}<br>{html.escape(headline_line2)}</div>
+      <div class="body-text">{html.escape(body_text)}</div>
+      <div class="yellow-pill">{html.escape(pill_text)}</div>
+      {footer_html}
+    </div>
+    """
+    return _base_shell(inner, extra_css)
+
+
+def build_tcu_digest_html(audience: str, updates: List[object]) -> str:
+    """Grouped TCU digest poster matching the exact white/red/yellow/CU-gate template."""
+    style = AUDIENCE_STYLE.get(audience, AUDIENCE_STYLE["general"])
+    total = len(updates)
+
+    # Fit comfortably in the white zone above the CU gate (y=150..985)
+    max_visible = 8
+    shown = updates[:max_visible]
+    overflow = total - len(shown)
+
+    if len(shown) <= 3:
+        hl_size, item_font, pad_y, gap_px, title_cap, pill_size = "72px", "26px", "14px", "12px", 130, "30px"
+    elif len(shown) <= 5:
+        hl_size, item_font, pad_y, gap_px, title_cap, pill_size = "64px", "22.5px", "11px", "9px", 112, "27px"
+    else:
+        hl_size, item_font, pad_y, gap_px, title_cap, pill_size = "56px", "19.5px", "9px", "7px", 96, "25px"
+
+    rows_html = []
+    for i, u in enumerate(shown, start=1):
+        cat_info = CATEGORY_STYLE.get(getattr(u, "category", "notification"), CATEGORY_STYLE["notification"])
+        short_tag = cat_info["short"]
+        tag_cls = "tag-alert" if getattr(u, "category", "") == "postponement" else "tag"
+        clean_title = _shorten_title(getattr(u, "title", ""), title_cap)
+        rows_html.append(
+            f'<div class="item">'
+            f'<div class="num">{i}</div>'
+            f'<div class="it-body">'
+            f'<span class="{tag_cls}">{html.escape(short_tag)}</span> '
+            f'<span class="it-text">{html.escape(clean_title)}</span>'
+            f'</div>'
+            f'</div>'
+        )
+
+    more_html = (
+        f'<div class="more">+ {overflow} കൂടുതൽ അപ്ഡേറ്റുകൾ ക്യാപ്ഷനിൽ!</div>'
+        if overflow > 0
+        else ""
+    )
+
+    # Choose concise pill text
+    has_results = any(getattr(u, "category", "") in ("result", "revaluation") for u in updates)
+    has_pb = any(getattr(u, "category", "") in ("postponement", "timetable", "notification") for u in updates)
+    if has_results and not has_pb:
+        portal = "results.uoc.ac.in"
+    elif has_pb and not has_results:
+        portal = "pareekshabhavan.uoc.ac.in"
+    else:
+        portal = "uoc.ac.in"
+
+    pill_text = f"{total} {style['pill_suffix']}  •  {portal}"
+
+    extra_css = f"""
+    .content {{
+      position: absolute;
+      top: 148px;
+      left: 52px;
+      right: 52px;
+      bottom: 430px;
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 16px;
+    }}
+    .headline {{
+      font-size: {hl_size};
+      font-weight: 900;
+      line-height: 1.15;
+      color: #DC1F26;
+      letter-spacing: -0.015em;
+    }}
+    .list {{
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: {gap_px};
+      text-align: left;
+    }}
+    .item {{
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      background: #F8FAFC;
+      border: 1.5px solid #E2E8F0;
+      border-left: 6px solid #111111;
+      border-radius: 12px;
+      padding: {pad_y} 16px;
+    }}
+    .num {{
+      flex-shrink: 0;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: #FFE600;
+      border: 2px solid #111111;
+      color: #111111;
+      font-family: 'Poppins', sans-serif;
+      font-size: 17px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+    }}
+    .it-body {{
+      font-size: {item_font};
+      font-weight: 700;
+      line-height: 1.28;
+      color: #111111;
+      word-break: break-word;
+    }}
+    .tag, .tag-alert {{
+      display: inline-block;
+      font-family: 'Poppins', sans-serif;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 5px;
+      vertical-align: middle;
+      margin-right: 4px;
+    }}
+    .tag {{
+      background: #111111;
+      color: #FFE600;
+    }}
+    .tag-alert {{
+      background: #DC1F26;
+      color: #FFFFFF;
+    }}
+    .more {{
+      font-size: 20px;
+      font-weight: 800;
+      color: #DC1F26;
+    }}
+    .yellow-pill {{
+      display: inline-block;
+      background: #FFE600;
+      color: #111111;
+      font-family: 'Poppins', 'Noto Sans Malayalam', sans-serif;
+      font-size: {pill_size};
+      font-weight: 800;
+      line-height: 1.25;
+      padding: 12px 34px;
+      border-radius: 999px;
+      max-width: 960px;
+    }}
+    """
+    inner = f"""
+    <div class="content">
+      <div class="headline">{html.escape(style['h1'])}<br>{html.escape(style['h2'])}</div>
+      <div class="list">{''.join(rows_html)}</div>
+      {more_html}
+      <div class="yellow-pill">{html.escape(pill_text)}</div>
+    </div>
+    """
+    return _base_shell(inner, extra_css)
+
+
 def _find_chrome() -> Optional[str]:
     for candidate in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
         if os.path.exists(candidate):
@@ -281,23 +481,7 @@ def _find_chrome() -> Optional[str]:
     return None
 
 
-async def render_poster_async(
-    output_path: Path,
-    headline_line1: str,
-    headline_line2: str,
-    body_text: str,
-    pill_text: str,
-    footer_note: str = "",
-    compact: bool = False,
-) -> Path:
-    html_str = build_tcu_html(
-        headline_line1=headline_line1,
-        headline_line2=headline_line2,
-        body_text=body_text,
-        pill_text=pill_text,
-        footer_note=footer_note,
-        compact=compact,
-    )
+async def _render_html_to_png(html_str: str, output_path: Path) -> Path:
     tmp_html = output_path.with_suffix(".html")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_html.write_text(html_str, encoding="utf-8")
@@ -326,28 +510,35 @@ def render_update_poster(
     category: str,
     output_path: Path,
 ) -> Path:
-    """Render an authentic TCU poster styled for any Calicut University update category."""
+    """Render an authentic single-update TCU poster."""
     style = CATEGORY_STYLE.get(category, CATEGORY_STYLE["notification"])
     ml_date = _format_malayalam_date(published_date)
-    # Keep very long titles readable without overflowing the white center zone
-    display_title = title if len(title) <= 270 else title[:267].rsplit(" ", 1)[0] + "..."
+    display_title = _shorten_title(title, 270)
     footer = f"തീയതി: {ml_date}. {style['note']}" if ml_date else style["note"]
-    asyncio.run(
-        render_poster_async(
-            output_path=output_path,
-            headline_line1=style["h1"],
-            headline_line2=style["h2"],
-            body_text=display_title,
-            pill_text=style["pill"],
-            footer_note=footer,
-            compact=len(display_title) > 95,
-        )
+    html_str = build_tcu_html(
+        headline_line1=style["h1"],
+        headline_line2=style["h2"],
+        body_text=display_title,
+        pill_text=style["pill"],
+        footer_note=footer,
+        compact=len(display_title) > 95,
     )
+    asyncio.run(_render_html_to_png(html_str, output_path))
+    return output_path
+
+
+def render_group_poster(audience: str, updates: List[object], output_path: Path) -> Path:
+    """Use classic single poster for 1 update, or grouped TCU digest poster for 2+ updates."""
+    if len(updates) == 1:
+        u = updates[0]
+        return render_update_poster(u.title, u.published_date, u.category, output_path)
+    html_str = build_tcu_digest_html(audience, updates)
+    asyncio.run(_render_html_to_png(html_str, output_path))
     return output_path
 
 
 def build_caption(title: str, published_date: str, category: str, url: str) -> str:
-    """Generate ready-to-copy Malayalam Instagram caption + hashtags + direct PDF/page link."""
+    """Generate single-update Malayalam caption + hashtags."""
     style = CATEGORY_STYLE.get(category, CATEGORY_STYLE["notification"])
     ml_date = _format_malayalam_date(published_date)
     date_line = f"📅 തീയതി: {ml_date}\n" if ml_date else ""
@@ -360,3 +551,38 @@ def build_caption(title: str, published_date: str, category: str, url: str) -> s
         f"{style['hashtags']} #KeralaCollegeLife #KeralaStudents "
         f"#TrollCalicutUniversity #TCUNews #MalayalamUpdates #TCU"
     )
+
+
+def build_group_caption(audience: str, updates: List[object], max_chars: int = 990) -> str:
+    """Generate grouped Malayalam digest caption that fits cleanly inside Telegram/Instagram limits."""
+    if len(updates) == 1:
+        u = updates[0]
+        return build_caption(u.title, u.published_date, u.category, u.url)
+
+    astyle = AUDIENCE_STYLE.get(audience, AUDIENCE_STYLE["general"])
+    header = f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി — {astyle['tag_ml']} ({len(updates)})\n\n"
+    footer = (
+        f"\n🌐 വിവരങ്ങൾക്ക്: results.uoc.ac.in | pareekshabhavan.uoc.ac.in\n"
+        f"കൂട്ടുകാർക്ക് ഇപ്പോൾ തന്നെ ഷെയർ ചെയ്യൂ!\n\n"
+        f"{astyle['hashtags']} #KeralaCollegeLife #KeralaStudents "
+        f"#TrollCalicutUniversity #TCUNews #TCU"
+    )
+
+    budget = max(120, max_chars - len(header) - len(footer) - 40)
+    lines: List[str] = []
+    used = 0
+    remaining = 0
+    for i, u in enumerate(updates, start=1):
+        cat_info = CATEGORY_STYLE.get(getattr(u, "category", "notification"), CATEGORY_STYLE["notification"])
+        title_cap = 110 if max_chars <= 1100 else 180
+        line = f"{i}. [{cat_info['short']}] {_shorten_title(u.title, title_cap)}"
+        if used + len(line) + 1 > budget:
+            remaining = len(updates) - i + 1
+            break
+        lines.append(line)
+        used += len(line) + 1
+
+    if remaining > 0:
+        lines.append(f"... + {remaining} കൂടുതൽ അപ്ഡേറ്റുകൾ uoc.ac.in-ൽ!")
+
+    return header + "\n".join(lines) + "\n" + footer

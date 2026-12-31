@@ -1,4 +1,4 @@
-"""Main runner for Troll Calicut University (TCU) ALL-UPDATES -> Telegram (UG/PG routing), WhatsApp & Instagram."""
+"""Main runner for Troll Calicut University (TCU) Grouped Digest -> Telegram (UG/PG routing), WhatsApp & Instagram."""
 
 from __future__ import annotations
 
@@ -6,13 +6,15 @@ import argparse
 import json
 import os
 import re
+from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
 from PIL import Image
 
 from fetch_cu_updates import CuUpdate, fetch_all_updates
-from render_tcu_poster import build_caption, render_update_poster
+from render_tcu_poster import build_group_caption, render_group_poster
 from send_instagram import is_instagram_configured
 from send_telegram import send_photo_to_telegram
 from send_whatsapp import is_whatsapp_configured, send_photo_to_whatsapp
@@ -49,7 +51,7 @@ _PG_RE = re.compile(
 
 
 def classify_audience(title: str) -> str:
-    """Return 'ug', 'pg', or 'general' for routing between Telegram channels."""
+    """Return 'ug', 'pg', or 'general' for routing & batching."""
     has_ug = bool(_UG_RE.search(title))
     has_pg = bool(_PG_RE.search(title))
     if has_ug and not has_pg:
@@ -78,7 +80,6 @@ def get_telegram_targets(audience: str) -> List[str]:
             targets.append(pg_ch)
 
     targets.extend(dms)
-    # Deduplicate preserving order
     unique: List[str] = []
     for t in targets:
         if t and t not in unique:
@@ -105,34 +106,31 @@ def save_seen(seen_keys: set[str]) -> None:
     )
 
 
-def _save_instagram_jpeg(png_path: Path, item_id: str) -> str:
+def _save_instagram_jpeg(png_path: Path, slug: str) -> str:
     PUBLIC_IMG_DIR.mkdir(parents=True, exist_ok=True)
-    jpg_path = PUBLIC_IMG_DIR / f"{item_id}.jpg"
+    jpg_path = PUBLIC_IMG_DIR / f"{slug}.jpg"
     with Image.open(png_path) as im:
         im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)
-    return f"published_images/{item_id}.jpg"
+    return f"published_images/{slug}.jpg"
 
 
-def _pick_first_run(items: List[CuUpdate]) -> List[CuUpdate]:
-    """On very first run, pick at most 1 newest item per major category (max 4) so chats aren't flooded."""
-    chosen: List[CuUpdate] = []
-    picked_cats = set()
-    for it in items:
-        bucket = "result" if it.category == "revaluation" else it.category
-        if bucket not in picked_cats:
-            chosen.append(it)
-            picked_cats.add(bucket)
-        if len(chosen) >= 4:
-            break
-    return chosen
+def _group_by_audience(items: List[CuUpdate]) -> "OrderedDict[str, List[CuUpdate]]":
+    """Bundle updates into at most 3 posts: ug, pg, general (postponements sorted first inside each)."""
+    buckets: "OrderedDict[str, List[CuUpdate]]" = OrderedDict()
+    for aud in ("ug", "pg", "general"):
+        matched = [it for it in items if classify_audience(it.title) == aud]
+        if matched:
+            matched.sort(key=lambda x: 0 if x.category == "postponement" else 1)
+            buckets[aud] = matched
+    return buckets
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="TCU All-Updates Telegram, WhatsApp & Instagram Autopilot")
+    parser = argparse.ArgumentParser(description="TCU Grouped-Digest Telegram, WhatsApp & Instagram Autopilot")
     parser.add_argument("--dry-run", action="store_true", help="Render locally without sending")
     parser.add_argument("--check-only", action="store_true", help="Only check for new updates without rendering")
-    parser.add_argument("--force-latest", action="store_true", help="Send newest item per major category even if seen")
-    parser.add_argument("--max-posts", type=int, default=6, help="Max new posters to send per run")
+    parser.add_argument("--force-latest", action="store_true", help="Bundle latest items per audience even if seen")
+    parser.add_argument("--max-items", type=int, default=24, help="Max new updates included in this run's grouped digests")
     args = parser.parse_args()
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -149,20 +147,24 @@ def main() -> int:
 
     seen = load_seen()
     if args.force_latest:
-        to_process = _pick_first_run(items)
+        # Take a representative sample across categories (up to 12 items) grouped into UG/PG/General digests
+        to_process = items[:12]
     elif not seen:
-        to_process = _pick_first_run(items)
-        for it in items:
-            if it not in to_process:
-                seen.add(it.dedup_key)
+        to_process = items[:12]
+        for it in items[12:]:
+            seen.add(it.dedup_key)
     else:
         new_items = [it for it in items if it.dedup_key not in seen]
         new_items.sort(key=lambda x: 0 if x.category == "postponement" else 1)
-        to_process = new_items[: args.max_posts]
+        to_process = new_items[: args.max_items]
 
     if args.check_only:
         has_new = bool(to_process)
-        print(f"Check-only result: {len(to_process)} new update(s) found.")
+        groups_preview = _group_by_audience(to_process)
+        print(
+            f"Check-only result: {len(to_process)} new update(s) in {len(groups_preview)} grouped post(s) "
+            f"({', '.join(f'{k}:{len(v)}' for k, v in groups_preview.items())})."
+        )
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gf:
                 gf.write(f"has_updates={'true' if has_new else 'false'}\n")
@@ -186,32 +188,37 @@ def main() -> int:
     if not args.dry_run:
         print(f"Channels active — Telegram: {tg_enabled}, WhatsApp: {wa_enabled}, Instagram: {ig_enabled}")
 
+    groups = _group_by_audience(to_process)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     pending_ig = []
-    for idx, update in enumerate(to_process, start=1):
-        img_path = OUTPUT_DIR / f"{update.item_id}.png"
-        caption = build_caption(update.title, update.published_date, update.category, update.url)
-        audience = classify_audience(update.title)
-        render_update_poster(update.title, update.published_date, update.category, img_path)
-        (OUTPUT_DIR / f"{update.item_id}_caption.txt").write_text(caption, encoding="utf-8")
-        print(f"[{idx}/{len(to_process)}] Rendered [{update.category} | {audience.upper()}] {img_path.name}")
+
+    for idx, (audience, group_items) in enumerate(groups.items(), start=1):
+        slug = group_items[0].item_id if len(group_items) == 1 else f"digest_{audience}_{stamp}"
+        img_path = OUTPUT_DIR / f"{slug}.png"
+        tg_caption = build_group_caption(audience, group_items, max_chars=990)
+        ig_caption = build_group_caption(audience, group_items, max_chars=2050)
+
+        render_group_poster(audience, group_items, img_path)
+        (OUTPUT_DIR / f"{slug}_caption.txt").write_text(ig_caption, encoding="utf-8")
+        print(f"[{idx}/{len(groups)}] Rendered [{audience.upper()} | {len(group_items)} item(s)] {img_path.name}")
 
         if args.dry_run:
-            rel_jpg = _save_instagram_jpeg(img_path, update.item_id)
-            print(f"DRY RUN — audience={audience}, targets={get_telegram_targets(audience)}, saved {rel_jpg}")
+            rel_jpg = _save_instagram_jpeg(img_path, slug)
+            print(f"DRY RUN — audience={audience}, items={len(group_items)}, targets={get_telegram_targets(audience)}, saved {rel_jpg}")
             continue
 
         delivered = False
         if tg_enabled:
             targets = get_telegram_targets(audience)
             readable = [t if t.startswith("@") else "personal_chat" for t in targets]
-            print(f"[ROUTE] audience={audience} -> Telegram targets: {readable}")
-            send_photo_to_telegram(img_path, caption, chat_ids=targets)
+            print(f"[ROUTE] audience={audience} ({len(group_items)} item(s)) -> Telegram targets: {readable}")
+            send_photo_to_telegram(img_path, tg_caption, chat_ids=targets)
             delivered = True
 
         if wa_enabled:
             try:
-                send_photo_to_whatsapp(img_path, caption)
-                print(f"Sent [{update.category}] {img_path.name} to WhatsApp!")
+                send_photo_to_whatsapp(img_path, tg_caption)
+                print(f"Sent [{audience.upper()}] {img_path.name} to WhatsApp!")
                 delivered = True
             except Exception as exc:
                 if tg_enabled or ig_enabled:
@@ -220,25 +227,26 @@ def main() -> int:
                     raise
 
         if ig_enabled:
-            rel_jpg = _save_instagram_jpeg(img_path, update.item_id)
+            rel_jpg = _save_instagram_jpeg(img_path, slug)
             pending_ig.append(
                 {
-                    "item_id": update.item_id,
+                    "item_id": slug,
                     "image_rel_path": rel_jpg,
-                    "caption": caption,
+                    "caption": ig_caption,
                 }
             )
             delivered = True
 
         if delivered:
-            seen.add(update.dedup_key)
+            for it in group_items:
+                seen.add(it.dedup_key)
 
     if pending_ig:
         IG_MANIFEST.write_text(
             json.dumps(pending_ig, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
-        print(f"Queued {len(pending_ig)} JPEG poster(s) for Instagram publishing.")
+        print(f"Queued {len(pending_ig)} grouped JPEG poster(s) for Instagram publishing.")
 
     if not args.dry_run:
         save_seen(seen)
