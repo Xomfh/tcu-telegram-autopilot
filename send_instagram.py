@@ -118,21 +118,46 @@ def _wait_for_container(creation_id: str, token: str, max_wait_s: int = 60) -> N
     raise RuntimeError(f"Timed out waiting for Instagram container {creation_id}")
 
 
-def _publish_container(ig_user_id: str, token: str, creation_id: str) -> str:
+def _publish_container(ig_user_id: str, token: str, creation_id: str, max_retries: int = 4) -> str:
     endpoint = f"{_api_base(token)}/{ig_user_id}/media_publish"
-    resp = requests.post(
-        endpoint,
-        data={"creation_id": creation_id, "access_token": token},
-        timeout=45,
-    )
-    try:
-        payload = resp.json()
-    except Exception:
-        payload = {"raw": resp.text[:300]}
-    if resp.status_code not in (200, 201) or "id" not in payload:
-        err = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
-        raise RuntimeError(f"Instagram publish error ({resp.status_code}): {err}")
-    return str(payload["id"])
+    last_err: str | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            resp = requests.post(
+                endpoint,
+                data={"creation_id": creation_id, "access_token": token},
+                timeout=45,
+            )
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = {"raw": resp.text[:300]}
+            if resp.status_code in (200, 201) and "id" in payload:
+                return str(payload["id"])
+            err = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
+            last_err = f"Instagram publish error ({resp.status_code}): {err}"
+            msg_low = str(err).lower()
+            transient = (
+                resp.status_code >= 500
+                or "does not exist" in msg_low
+                or "not ready" in msg_low
+                or "try again" in msg_low
+            )
+            if transient and attempt < max_retries:
+                wait_s = 3 + attempt * 2
+                print(f"[WARN] Publish attempt {attempt}/{max_retries} hit transient error ({err}); retrying in {wait_s}s...")
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(last_err)
+        except requests.RequestException as exc:
+            last_err = f"Instagram publish network error: {type(exc).__name__}"
+            if attempt < max_retries:
+                wait_s = 3 + attempt * 2
+                print(f"[WARN] Publish network error on attempt {attempt}/{max_retries}; retrying in {wait_s}s...")
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(last_err) from exc
+    raise RuntimeError(last_err or "Instagram publish failed.")
 
 
 def _resolve_ig_user_id(ig_user_id: str, token: str) -> str:
@@ -275,16 +300,28 @@ def main(manifest_path: str) -> int:
     if not repo:
         raise RuntimeError("GITHUB_REPOSITORY env var is required to build public image URL.")
 
+    success_count = 0
+    errors: List[str] = []
     for idx, entry in enumerate(entries, start=1):
         rel_path = entry["image_rel_path"].lstrip("/")
         image_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
         caption = entry["caption"]
         print(f"[{idx}/{len(entries)}] Publishing to Instagram: {rel_path}")
-        media_id = publish_image_to_instagram(image_url, caption)
-        print(f"Published to Instagram! Media ID: {media_id}")
+        try:
+            media_id = publish_image_to_instagram(image_url, caption)
+            print(f"Published to Instagram! Media ID: {media_id}")
+            success_count += 1
+        except Exception as exc:
+            print(f"[WARN] Failed publishing {rel_path}: {exc}")
+            errors.append(f"{rel_path}: {exc}")
         # Polite gap between posts
         if idx < len(entries):
-            time.sleep(4)
+            time.sleep(5)
+
+    if errors and success_count == 0:
+        raise RuntimeError(f"All Instagram posts failed: {'; '.join(errors)}")
+    if errors:
+        print(f"[WARN] Completed with {success_count}/{len(entries)} published; {len(errors)} failed.")
     return 0
 
 
