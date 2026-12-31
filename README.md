@@ -22,3 +22,9 @@ Runs every 15 minutes right after the update check (even when there are no new C
   - `instagram_manage_messages` + `pages_messaging` (for IG DMs)
   - Telegram auto-replies work immediately with the existing `TELEGRAM_BOT_TOKEN`.
 
+## YouTube + NotebookLM Daily 9:00 AM News & Update Packs (`youtube_news_pack.py`)
+- **Daily 9:00 AM IST Bulletin:** Collects all **previous day's (IST)** Calicut University news across major Kerala outlets (Manorama, Mathrubhumi, Asianet News, MediaOne, News18, DoolNews, Kerala Kaumudi, TOI, etc.) + official UoC portals into **one single long-form Explainer pack** (skips if nothing appeared yesterday).
+- **Same-day Updates:** Packages new official updates into **long-form landscape Explainer video packs** (never Shorts) and sends `notebooklm_source.md`, `notebooklm_prompt.txt`, and `youtube_pack.md` directly to your personal Telegram DM (`TELEGRAM_CHAT_ID`).
+- **Monetization & Thumbnails:** Enable Monetization (and Mid-roll ads for 8:00+ min videos) inside YouTube Studio after uploading. Share your preferred 16:9 thumbnail reference models to add automated `1280×720` PNG thumbnail generation.
+
+

@@ -250,6 +250,25 @@ def main() -> int:
 
     if not args.dry_run:
         save_seen(seen)
+        latest_batch_path = OUTPUT_DIR / "latest_batch.json"
+        latest_batch_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "category": it.category,
+                        "title": it.title,
+                        "source": it.source,
+                        "date": it.published_date,
+                        "url": it.url,
+                    }
+                    for it in to_process
+                ],
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
     return 0
 

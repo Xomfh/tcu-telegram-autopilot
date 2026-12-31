@@ -1,0 +1,553 @@
+"""Automated Malayalam YouTube + NotebookLM (Gemini Notebook) video pack generator for TCU.
+
+Two modes (both ALWAYS generate long-form Explainer video packs — NEVER Shorts!):
+1. Daily 9:00 AM IST News Bulletin:
+   Bundles ALL Calicut University news from the PREVIOUS calendar day (IST) across
+   major Kerala channels (Manorama, Mathrubhumi, Asianet News, MediaOne, News18,
+   DoolNews, Kerala Kaumudi, etc.) + official UoC portal updates into ONE single
+   Daily News video pack. Skips cleanly if nothing appeared yesterday.
+2. Same-day Instant Update Pack:
+   When run_autopilot.py detects new official portal updates during the day,
+   packages them into ONE long-form Explainer video pack and sends the ready-to-use
+   files straight to the owner's personal Telegram DM (TELEGRAM_CHAT_ID).
+
+Note: Direct NotebookLM video rendering and YouTube Studio monetization toggles are
+not exposed by public APIs for standard channels, so this delivers the complete
+ready-to-upload pack directly to your Telegram DM every morning at 9:00 AM IST and
+whenever new updates arrive.
+"""
+
+from __future__ import annotations
+
+import argparse
+import email.utils
+import hashlib
+import json
+import os
+import re
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import quote
+
+import requests
+
+from fetch_cu_updates import fetch_all_updates
+
+ROOT = Path(__file__).resolve().parent
+YT_STATE_FILE = ROOT / "state" / "yt_state.json"
+LATEST_BATCH_FILE = ROOT / "output" / "latest_batch.json"
+PACKS_DIR = ROOT / "output" / "youtube_packs"
+
+IST = timezone(timedelta(hours=5, minutes=30))
+YOUTUBE_CHANNEL_URL = "https://www.youtube.com/@trollcalicutuniversity"
+STUDY_GROUP_LINK = "https://linktr.ee/troll_calicut_university"
+
+PRIORITY_SOURCES = (
+    "manorama",
+    "mathrubhumi",
+    "asianet",
+    "mediaone",
+    "news18",
+    "doolnews",
+    "kerala kaumudi",
+    "kaumudi",
+    "deshabhimani",
+    "madhyamam",
+    "the hindu",
+    "times of india",
+    "new indian express",
+    "onmanorama",
+    "twentyfour",
+    "reporter",
+    "malayala manorama",
+)
+
+RELEVANCE_RE = re.compile(
+    r"(കാലിക്കറ്റ്\s*(സർവകലാശാല|യൂണിവേഴ്സിറ്റി|വി\.?\s*സി|സർവ്വകലാശാല)|"
+    r"calicut\s*university|university\s*of\s*calicut|തേഞ്ഞിപ്പലം\s*സർവകലാശാല|"
+    r"പരീക്ഷാഭവൻ|pareeksha\s*bhavan|\bfyugp\b|\bpgcap\b|\bugcap\b|\bcdoe\b)",
+    re.IGNORECASE,
+)
+
+GENERIC_TITLE_RE = re.compile(
+    r"^\s*(calicut\s*university|university\s*of\s*calicut|കാലിക്കറ്റ്\s*(സർവകലാശാല|യൂണിവേഴ്സിറ്റി)|news|home)\s*$",
+    re.IGNORECASE,
+)
+
+DATE_TOKEN_RE = re.compile(
+    r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})|"
+    r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|"
+    r"(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*,?\s+(\d{4})|"
+    r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})",
+    re.IGNORECASE,
+)
+
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _load_yt_state() -> dict[str, Any]:
+    if not YT_STATE_FILE.exists():
+        return {"last_daily_date": "", "last_daily_count": 0, "seen_news_keys": []}
+    try:
+        data = json.loads(YT_STATE_FILE.read_text(encoding="utf-8"))
+        return {
+            "last_daily_date": str(data.get("last_daily_date", "")),
+            "last_daily_count": int(data.get("last_daily_count", 0)),
+            "seen_news_keys": list(data.get("seen_news_keys", [])),
+        }
+    except Exception:
+        return {"last_daily_date": "", "last_daily_count": 0, "seen_news_keys": []}
+
+
+def _save_yt_state(state: dict[str, Any]) -> None:
+    YT_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    clean = {
+        "last_daily_date": state.get("last_daily_date", ""),
+        "last_daily_count": int(state.get("last_daily_count", 0)),
+        "seen_news_keys": list(state.get("seen_news_keys", []))[-400:],
+    }
+    YT_STATE_FILE.write_text(json.dumps(clean, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _norm_key(text: str) -> str:
+    cleaned = re.sub(r"\W+", "", (text or "").lower())
+    return hashlib.sha1(cleaned[:120].encode("utf-8")).hexdigest()[:12]
+
+
+def _parse_item_date(raw: str) -> Optional[datetime.date]:
+    if not raw:
+        return None
+    m = DATE_TOKEN_RE.search(raw)
+    if not m:
+        return None
+    try:
+        if m.group(1):
+            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if y < 100:
+                y += 2000
+            return datetime(y, mo, d).date()
+        if m.group(4):
+            y, mo, d = int(m.group(4)), int(m.group(5)), int(m.group(6))
+            return datetime(y, mo, d).date()
+        if m.group(7):
+            d, mo, y = int(m.group(7)), _MONTHS[m.group(8)[:3].lower()], int(m.group(9))
+            return datetime(y, mo, d).date()
+        if m.group(10):
+            mo, d, y = _MONTHS[m.group(10)[:3].lower()], int(m.group(11)), int(m.group(12))
+            return datetime(y, mo, d).date()
+    except ValueError:
+        return None
+    return None
+
+
+def fetch_kerala_news_for_date(target_date: datetime.date) -> list[dict[str, str]]:
+    """Fetch verified Calicut University news published on target_date (IST) from major Kerala outlets."""
+    queries = [
+        ('"Calicut University"', "en", "IN:en"),
+        ('"കാലിക്കറ്റ് സർവകലാശാല"', "ml", "IN:ml"),
+        ('"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"', "ml", "IN:ml"),
+        ('Calicut University site:manoramaonline.com OR site:mathrubhumi.com', "en", "IN:en"),
+        ('കാലിക്കറ്റ് സർവകലാശാല site:manoramaonline.com OR site:mathrubhumi.com', "ml", "IN:ml"),
+    ]
+    seen_titles: set[str] = set()
+    items: list[dict[str, str]] = []
+
+    for q, hl, ceid in queries:
+        url = f"https://news.google.com/rss/search?q={quote(q + ' when:3d')}&hl={hl}&gl=IN&ceid={ceid}"
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            if r.status_code != 200 or not r.text:
+                continue
+            root = ET.fromstring(r.text)
+        except Exception:
+            continue
+
+        for it in root.findall(".//item"):
+            raw_title = (it.findtext("title") or "").strip()
+            link = (it.findtext("link") or "").strip()
+            pub_raw = (it.findtext("pubDate") or "").strip()
+            src = (it.findtext("source") or "").strip()
+            try:
+                dt_ist = email.utils.parsedate_to_datetime(pub_raw).astimezone(IST)
+            except Exception:
+                continue
+            if dt_ist.date() != target_date:
+                continue
+            # Remove trailing " - Source Name" for cleaner headline check
+            clean_title = re.sub(r"\s*-\s*[^-]+$", "", raw_title).strip() if " - " in raw_title else raw_title
+            if GENERIC_TITLE_RE.match(clean_title) or len(clean_title) < 18:
+                continue
+            if not RELEVANCE_RE.search(raw_title):
+                continue
+
+            key = re.sub(r"\W+", "", clean_title.lower())[:55]
+            if key in seen_titles:
+                continue
+            seen_titles.add(key)
+
+            src_low = src.lower()
+            is_priority = any(p in src_low for p in PRIORITY_SOURCES)
+            items.append(
+                {
+                    "category": "important_news",
+                    "title": clean_title,
+                    "source": src or "Kerala News",
+                    "date": dt_ist.strftime("%Y-%m-%d %H:%M IST"),
+                    "url": link,
+                    "priority": "1" if is_priority else "2",
+                }
+            )
+
+    items.sort(key=lambda x: (x["priority"], x["date"]), reverse=False)
+    return items
+
+
+def fetch_official_updates_for_date(target_date: datetime.date) -> list[dict[str, str]]:
+    """Fetch official University of Calicut portal updates matching target_date."""
+    out: list[dict[str, str]] = []
+    try:
+        all_updates = fetch_all_updates()
+    except Exception as exc:
+        print(f"[WARN] Official portal fetch error for daily YT pack: {type(exc).__name__}")
+        return out
+
+    for u in all_updates:
+        pdate = _parse_item_date(u.published_date) or _parse_item_date(u.title)
+        if pdate != target_date:
+            continue
+        out.append(
+            {
+                "category": u.category,
+                "title": u.title,
+                "source": u.source,
+                "date": u.published_date or target_date.strftime("%Y-%m-%d"),
+                "url": u.url,
+                "priority": "1",
+            }
+        )
+    return out
+
+
+def _group_sections(items: list[dict[str, str]]) -> dict[str, list[dict[str, str]]]:
+    order = [
+        ("important_news", "1. പ്രധാന വാർത്തകൾ (Important News)"),
+        ("results", "2. പുതിയ റിസൾട്ടുകൾ & റിവാലുവേഷൻ"),
+        ("timetable", "3. പരീക്ഷാ ടൈം ടേബിളുകൾ"),
+        ("notifications", "4. പരീക്ഷാ / അഡ്മിനിസ്ട്രേറ്റീവ് നോട്ടിഫിക്കേഷനുകൾ"),
+        ("other", "5. മറ്റ് അറിയിപ്പുകൾ"),
+    ]
+    buckets: dict[str, list[dict[str, str]]] = {label: [] for _, label in order}
+
+    for it in items:
+        cat = (it.get("category") or "other").lower()
+        if cat in ("important_news", "news"):
+            buckets[order[0][1]].append(it)
+        elif cat in ("result", "results", "revaluation"):
+            buckets[order[1][1]].append(it)
+        elif cat == "timetable":
+            buckets[order[2][1]].append(it)
+        elif cat in ("notification", "notifications", "postponement"):
+            buckets[order[3][1]].append(it)
+        else:
+            buckets[order[4][1]].append(it)
+
+    return {k: v for k, v in buckets.items() if v}
+
+
+def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) -> Path:
+    now_ist = datetime.now(IST)
+    stamp = now_ist.strftime("%Y-%m-%d_%H%M")
+    pack_id = f"{label_date}_daily_9am" if mode == "daily" else f"{stamp}_update_video"
+    pack_dir = PACKS_DIR / pack_id
+    pack_dir.mkdir(parents=True, exist_ok=True)
+
+    sections = _group_sections(items)
+    total = len(items)
+    is_daily = mode == "daily"
+
+    if is_daily:
+        heading = f"ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി (TCU) — ഡെയിലി ന്യൂസ് ({label_date})"
+        title_opts = [
+            f"Calicut University Daily News ({label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്",
+            f"ഇന്നത്തെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകൾ | TCU Daily News {label_date}",
+            f"CALICUT UNIVERSITY DAILY NEWS | Results, Exams & News ({label_date})",
+        ]
+        thumb_hook = f"ഡെയിലി ന്യൂസ്\n{total} അപ്ഡേറ്റ്സ്!"
+    else:
+        heading = f"ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി (TCU) — ലേറ്റസ്റ്റ് അപ്ഡേറ്റ് ({label_date})"
+        first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
+        title_opts = [
+            f"Calicut University Update: {first_short}" if total == 1 else f"Calicut University Latest {total} Updates ({label_date}) | TCU",
+            f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്സ് ({label_date}) | വിശദവിവരങ്ങൾ",
+            f"CALICUT UNIVERSITY EXAM & RESULT UPDATE | TCU ({label_date})",
+        ]
+        thumb_hook = "പുതിയ അപ്ഡേറ്റ്!" if total == 1 else f"{total} പുതിയ\nഅപ്ഡേറ്റ്സ്!"
+
+    # 1. notebooklm_source.md
+    src_lines = [
+        f"# {heading}",
+        "",
+        "**ചാനൽ:** Troll Calicut University (TCU)",
+        f"**തീയതി:** {label_date} | **തയ്യാറാക്കിയ സമയം:** {now_ist.strftime('%Y-%m-%d %H:%M IST')}",
+        f"**ആകെ വാർത്തകൾ / അപ്ഡേറ്റുകൾ:** {total} എണ്ണം",
+        "",
+        "## പ്രധാന ആമുഖം",
+        (
+            f"{label_date}-ൽ പ്രമുഖ വാർത്താ ചാനലുകളിലും (മനോരമ, മാതൃഭൂമി, ഏഷ്യാനെറ്റ്, മീഡിയവൺ, ന്യൂസ്18 തുടങ്ങിയവ) "
+            f"ഔദ്യോഗിക കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പോർട്ടലുകളിലും വന്ന ആകെ {total} പ്രധാന വാർത്തകളും അപ്ഡേറ്റുകളുമാണ് ഈ ബുള്ളറ്റിനിൽ ഉള്ളത്."
+            if is_daily
+            else f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റിയിൽ നിന്നും ഇപ്പോൾ പുറത്തുവന്ന {total} പുതിയ ഔദ്യോഗിക അപ്ഡേറ്റുകളുടെ വിശദാംശങ്ങളാണ് ഈ വീഡിയോയിൽ."
+        ),
+        "",
+    ]
+
+    chapters = ["00:00 ആമുഖം (Intro)"]
+    for sec_title, sec_items in sections.items():
+        src_lines.append(f"## {sec_title}")
+        chapters.append(f"00:XX {sec_title.split('. ', 1)[-1]}")
+        for idx, it in enumerate(sec_items, start=1):
+            src_lines.append(f"{idx}. **{it['title']}**")
+            src_lines.append(f"   - ഉറവിടം: {it['source']} ({it['date']})")
+            if it.get("url"):
+                src_lines.append(f"   - ലിങ്ക്: {it['url']}")
+        src_lines.append("")
+
+    src_lines.extend(
+        [
+            "## വിദ്യാർത്ഥികൾക്കുള്ള നിർദ്ദേശം (Outro)",
+            "എല്ലാ ഔദ്യോഗിക PDF-കളും ലിങ്കുകളും താഴെ ഡിസ്ക്രിപ്ഷനിലുണ്ട്. "
+            f"Study material & WhatsApp groups: {STUDY_GROUP_LINK} (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!). "
+            "ഏറ്റവും പുതിയ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി അപ്ഡേറ്റുകൾ ഉടൻ അറിയാൻ Troll Calicut University ചാനൽ സബ്സ്ക്രൈബ് ചെയ്യൂ.",
+            "",
+        ]
+    )
+    (pack_dir / "notebooklm_source.md").write_text("\n".join(src_lines), encoding="utf-8")
+
+    # 2. notebooklm_prompt.txt — ALWAYS LONG-FORM EXPLAINER (NEVER SHORT!)
+    prompt_text = (
+        "SETTINGS (Gemini Notebook / NotebookLM Studio -> Video Overview):\n"
+        "- Format: Explainer (നീളമുള്ള Landscape വീഡിയോ മാത്രം — Short തിരഞ്ഞെടുക്കരുത്!)\n"
+        "- Language: Malayalam (Output Language + Video Overview Language രണ്ടും Malayalam ആക്കുക)\n"
+        "- Cinematic തിരഞ്ഞെടുക്കരുത് (അത് English-only ആണ്)\n"
+        "- Review producer notes: ON (റണ്ടറിങ്ങിന് മുൻപ് തീയതികളും കോഴ്സുകളും ഒന്ന് പരിശോധിക്കുക)\n"
+        "- Monetization Tip: വീഡിയോ 8 മിനിറ്റിലധികം വന്നാൽ YouTube Studio-യിൽ Mid-roll ads കൂടി ON ചെയ്യാം.\n\n"
+        "COPY-PASTE STEERING PROMPT:\n"
+        f'ഇത് "Troll Calicut University" എന്ന യൂട്യൂബ് ചാനലിന് വേണ്ടിയുള്ള {"രാവിലെ 9 മണി ഡെയിലി ന്യൂസ് ബുള്ളറ്റിൻ" if is_daily else "വിശദമായ അപ്ഡേറ്റ് വീഡിയോ"} ആണ്.\n'
+        "സോഴ്സിൽ നൽകിയ എല്ലാ വാർത്തകളും അപ്ഡേറ്റുകളും ഒരൊറ്റ നീളമുള്ള Landscape (Explainer) വീഡിയോയിൽ വിഭാഗം തിരിച്ച് ക്രമമായി അവതരിപ്പിക്കുക.\n"
+        "- ലളിതവും വ്യക്തവും ഊർജ്ജസ്വലവുമായ സംസാരഭാഷാ മലയാളത്തിൽ വിശദമായി അവതരിപ്പിക്കുക (Short അല്ല, പൂർണ്ണമായ ന്യൂസ് വീഡിയോ ശൈലിയിൽ).\n"
+        "- കോഴ്സ് പേരുകൾ, സെമസ്റ്റർ നമ്പർ, അഡ്മിഷൻ വർഷം (ഉദാ: FYUGP, CBCSS, CDOE/SDE), തീയതികൾ, വാർത്താ ഉറവിടം, വെബ്സൈറ്റ് പേരുകൾ (results.uoc.ac.in, pareekshabhavan.uoc.ac.in, uoc.ac.in) എന്നിവ മാറ്റാതെ കൃത്യമായി പറയുക.\n"
+        "- ഓരോ പ്രധാന വാർത്തയുടെയും അർത്ഥവും വിദ്യാർത്ഥികൾ ശ്രദ്ധിക്കേണ്ട കാര്യവും വ്യക്തമായി വിശദീകരിക്കുക.\n"
+        "- സോഴ്സിൽ ഇല്ലാത്ത ഒരു തീയതിയോ വിവരമോ ഒരിക്കലും സ്വന്തമായി ചേർക്കരുത്.\n"
+        "- അവസാനം ഡിസ്ക്രിപ്ഷനിലെ ഔദ്യോഗിക ലിങ്കുകളും Study Material Linktree ലിങ്കും പരിശോധിക്കാൻ ഓർമ്മിപ്പിക്കുക, ഒപ്പം Troll Calicut University ചാനൽ സബ്സ്ക്രൈബ് ചെയ്യാൻ പറയുക.\n"
+    )
+    (pack_dir / "notebooklm_prompt.txt").write_text(prompt_text, encoding="utf-8")
+
+    # 3. youtube_pack.md
+    desc_bullets = "\n".join(f"• {it['title']} ({it['source']})" for it in items[:15])
+    official_links = (
+        "🔗 Official Portals:\n"
+        "• Results: https://results.uoc.ac.in/\n"
+        "• Notifications: https://pareekshabhavan.uoc.ac.in/?page=notifications\n"
+        "• Time Tables: https://pareekshabhavan.uoc.ac.in/?page=timetable\n"
+        "• Main Site: https://www.uoc.ac.in/index.php/see-all-news\n\n"
+        f"📚 Study material & WhatsApp groups (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!):\n{STUDY_GROUP_LINK}\n\n"
+        "📱 Telegram Channels:\n"
+        "• UG: https://t.me/Troll_Calicut_University\n"
+        "• PG / Entrance: https://t.me/UG_PG_Entrance_Assistance_TCU"
+    )
+    tags = (
+        "Calicut University, Calicut University Daily News, Calicut University News Today, "
+        "Calicut University Updates, Calicut University Results, Calicut University Exam, "
+        "FYUGP Calicut University, CDOE Calicut University, UOC News, Pareeksha Bhavan, "
+        "Kerala University News, Troll Calicut University, TCU, കാലിക്കറ്റ് സർവകലാശാല, "
+        "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി വാർത്തകൾ, Calicut University Notification"
+    )
+    hashtags = "#CalicutUniversity #CalicutUniversityNews #CalicutUniversityUpdates #FYUGP #CUResults #TrollCalicutUniversity #KeralaEducationNews"
+
+    yt_md = [
+        f"# YouTube Upload Pack — {heading}",
+        "",
+        "## Title Options (ഏറ്റവും മികച്ചത് തിരഞ്ഞെടുക്കാം)",
+        f"1. `{title_opts[0]}`",
+        f"2. `{title_opts[1]}`",
+        f"3. `{title_opts[2]}`",
+        "",
+        "## Video Type & Monetization Checklist",
+        "- **Format:** Regular **16:9 Landscape Video** (NOT Shorts!)",
+        "- **YouTube Studio:** Upload → Monetization tab → **ON** ചെയ്യുക (API വഴി ഓട്ടോമാറ്റിക് ആയി ON ചെയ്യാൻ സാധാരണ ചാനലുകൾക്ക് കഴിയില്ല).",
+        "- **Mid-roll ads:** വീഡിയോ **8:00+ മിനിറ്റ്** ഉണ്ടെങ്കിൽ Mid-roll placements കൂടി ON ചെയ്യാം.",
+        "- **Audience:** `No, it's not made for kids`",
+        "",
+        "## Thumbnail Direction (1280×720 — 16:9)",
+        f"- **Bold Text Hook:** `{thumb_hook.replace(chr(10), ' / ')}`",
+        "- *(നിങ്ങളുടെ ചാനൽ തംബ്നെയിൽ മോഡൽ അയച്ചുതന്നാൽ ഇതേ ശൈലിയിൽ ഓട്ടോമാറ്റിക് PNG തംബ്നെയിലും ഉണ്ടാക്കിത്തരാം!)*",
+        "",
+        "## Description (Copy & Paste)",
+        "```text",
+        f"{label_date}-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകളും ഔദ്യോഗിക അപ്ഡേറ്റുകളും ഒരുമിച്ച്!",
+        "",
+        "ഈ വീഡിയോയിൽ:",
+        desc_bullets,
+        "",
+        "Chapters (വീഡിയോ റണ്ടർ ചെയ്ത ശേഷം സമയം അപ്ഡേറ്റ് ചെയ്യുക):",
+        *chapters,
+        "",
+        official_links,
+        "",
+        "Disclaimer: അവസാന തീയതികളും പരീക്ഷാ വിവരങ്ങളും എപ്പോഴും ഔദ്യോഗിക UoC PDF നോട്ടിഫിക്കേഷനിൽ ഉറപ്പുവരുത്തുക.",
+        "",
+        hashtags,
+        "```",
+        "",
+        "## Tags",
+        f"`{tags}`",
+        "",
+        "## Pinned Comment",
+        "```text",
+        "ഈ അപ്ഡേറ്റുകളിൽ നിങ്ങളുടെ സെമസ്റ്റർ/കോഴ്സ് ഉണ്ടോ? താഴെ കമന്റ് ചെയ്യൂ! 👇",
+        "Study material & WhatsApp groups (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!):",
+        STUDY_GROUP_LINK,
+        "```",
+        "",
+    ]
+    (pack_dir / "youtube_pack.md").write_text("\n".join(yt_md), encoding="utf-8")
+    (pack_dir / "items.json").write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return pack_dir
+
+
+def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: int) -> bool:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        print("[INFO] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing — skipping Telegram DM delivery.")
+        return False
+
+    label = "🌅 9:00 AM Daily News Pack" if mode == "daily" else "🎬 പുതിയ YouTube Video Pack"
+    msg = (
+        f"{label} ({label_date})\n"
+        f"ആകെ വാർത്തകൾ/അപ്ഡേറ്റുകൾ: {total} എണ്ണം\n"
+        "ഫോർമാറ്റ്: Long-form Explainer (Short അല്ല)\n\n"
+        "താഴെ അയച്ചിട്ടുള്ള 3 ഫയലുകൾ Gemini Notebook / NotebookLM-ലും YouTube Studio-യിലും നേരെ കോപ്പി-പേസ്റ്റ് ചെയ്യാം.\n"
+        "YouTube Studio → Monetization ON ചെയ്യാൻ മറക്കരുത്!"
+    )
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": msg, "disable_web_page_preview": True},
+            timeout=20,
+        )
+        for fname in ("notebooklm_source.md", "notebooklm_prompt.txt", "youtube_pack.md"):
+            fpath = pack_dir / fname
+            if not fpath.exists():
+                continue
+            with fpath.open("rb") as fh:
+                r = requests.post(
+                    f"https://api.telegram.org/bot{token}/sendDocument",
+                    data={"chat_id": chat_id, "caption": fname},
+                    files={"document": (fname, fh)},
+                    timeout=30,
+                )
+            if r.status_code != 200:
+                print(f"[WARN] Telegram sendDocument failed for {fname} ({r.status_code})")
+            time.sleep(0.5)
+        print(f"[INFO] Sent YouTube pack ({pack_dir.name}) to personal Telegram DM.")
+        return True
+    except Exception as exc:
+        print(f"[WARN] Telegram YouTube pack delivery error: {type(exc).__name__}")
+        return False
+
+
+def run_daily_9am(state: dict[str, Any], force: bool = False, dry_run: bool = False) -> int:
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    yesterday = (now_ist - timedelta(days=1)).date()
+    y_str = yesterday.strftime("%Y-%m-%d")
+
+    if not force:
+        # Fire once per day during the 09:00–09:49 IST window (driven by 15-min cron-job.org)
+        if not (now_ist.hour == 9 and now_ist.minute <= 49):
+            print(f"[INFO] Not in 9 AM IST Daily News window (now IST: {now_ist.strftime('%H:%M')}) — skipping.")
+            return 0
+        if state.get("last_daily_date") == today_str:
+            print(f"[INFO] Daily 9 AM YouTube news pack already sent for {today_str}.")
+            return 0
+
+    news_items = fetch_kerala_news_for_date(yesterday)
+    official_items = fetch_official_updates_for_date(yesterday)
+    combined = news_items + official_items
+
+    # Deduplicate by normalized title
+    deduped: list[dict[str, str]] = []
+    seen_local: set[str] = set()
+    for it in combined:
+        k = _norm_key(it["title"])
+        if k in seen_local:
+            continue
+        seen_local.add(k)
+        deduped.append(it)
+
+    if not deduped:
+        print(f"[INFO] No Calicut University news/updates found for {y_str} — skipping Daily News video pack.")
+        if not dry_run:
+            state["last_daily_date"] = today_str
+            state["last_daily_count"] = 0
+            _save_yt_state(state)
+        return 0
+
+    pack_dir = build_pack_files("daily", y_str, deduped)
+    print(f"[INFO] Built Daily 9 AM YouTube pack: {pack_dir} ({len(news_items)} news + {len(official_items)} official = {len(deduped)} unique)")
+    if not dry_run:
+        send_pack_to_telegram_dm(pack_dir, "daily", y_str, len(deduped))
+        state["last_daily_date"] = today_str
+        state["last_daily_count"] = len(deduped)
+        _save_yt_state(state)
+    return 0
+
+
+def run_instant_batch(batch_path: Path, dry_run: bool = False) -> int:
+    if not batch_path.exists():
+        print("[INFO] No latest_batch.json found — skipping instant YouTube pack.")
+        return 0
+    try:
+        items = json.loads(batch_path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    if not items:
+        return 0
+
+    now_ist = datetime.now(IST)
+    label_date = now_ist.strftime("%Y-%m-%d")
+    pack_dir = build_pack_files("instant", label_date, items)
+    print(f"[INFO] Built Instant Update YouTube pack: {pack_dir} ({len(items)} item(s))")
+    if not dry_run:
+        send_pack_to_telegram_dm(pack_dir, "instant", label_date, len(items))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--daily-auto", action="store_true", help="Run 9 AM IST Daily News pack if inside window and not yet sent today")
+    ap.add_argument("--daily-force", action="store_true", help="Force build & send yesterday's Daily News pack now")
+    ap.add_argument("--instant-batch", type=str, default="", help="Path to output/latest_batch.json for instant long-form video pack")
+    ap.add_argument("--dry-run", action="store_true", help="Build files locally without sending Telegram DM or updating state")
+    args = ap.parse_args()
+
+    state = _load_yt_state()
+    if args.daily_force:
+        run_daily_9am(state, force=True, dry_run=args.dry_run)
+    elif args.daily_auto:
+        run_daily_9am(state, force=False, dry_run=args.dry_run)
+
+    if args.instant_batch:
+        run_instant_batch(Path(args.instant_batch), dry_run=args.dry_run)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,6 +12,12 @@ on:
         default: "false"
         type: choice
         options: ["false", "true"]
+      daily_yt_now:
+        description: "Send yesterday's 9 AM IST Daily News YouTube + NotebookLM pack to personal DM now"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
 
 permissions:
   contents: write
@@ -99,13 +105,26 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python auto_reply.py
 
-      - name: Commit replied state
+      - name: Generate YouTube Daily News (9 AM IST) & Update Video Pack
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ -n "$(git status --porcelain state/replied.json 2>/dev/null)" ]; then
+          if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ]; then
+            python youtube_news_pack.py --daily-force
+          elif [ "${{ steps.check.outputs.has_updates }}" = "true" ] && [ "${{ github.event.inputs.force_latest }}" != "true" ] && [ -f output/latest_batch.json ]; then
+            python youtube_news_pack.py --daily-auto --instant-batch output/latest_batch.json
+          else
+            python youtube_news_pack.py --daily-auto
+          fi
+
+      - name: Commit replied & YouTube pack state
+        run: |
+          if [ -n "$(git status --porcelain state/replied.json state/yt_state.json 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            git add state/replied.json
-            git commit -m "chore: update auto-reply state"
+            git add state/replied.json state/yt_state.json 2>/dev/null || true
+            git commit -m "chore: update auto-reply and YouTube daily news state"
             git pull --rebase origin main
             git push
           fi
