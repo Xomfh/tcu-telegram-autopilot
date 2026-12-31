@@ -1,10 +1,11 @@
-"""Main runner for Troll Calicut University (TCU) ALL-UPDATES -> Telegram (+ optional WhatsApp & Instagram)."""
+"""Main runner for Troll Calicut University (TCU) ALL-UPDATES -> Telegram (UG/PG routing), WhatsApp & Instagram."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 from typing import List
 
@@ -21,6 +22,68 @@ STATE_FILE = ROOT / "state" / "seen.json"
 OUTPUT_DIR = ROOT / "output"
 PUBLIC_IMG_DIR = ROOT / "published_images"
 IG_MANIFEST = OUTPUT_DIR / "pending_ig.json"
+
+_UG_RE = re.compile(
+    r"\b("
+    r"b\.?\s?a\b|b\.?\s?sc\b|b\.?\s?com\b|b\.?\s?b\.?\s?a\b|b\.?\s?c\.?\s?a\b|"
+    r"b\.?\s?voc\b|b\.?\s?ed\b|b\.?\s?tech\b|b\.?\s?arch\b|b\.?\s?des\b|"
+    r"b\.?\s?p\.?\s?ed\b|b\.?\s?pes\b|b\.?\s?h\.?\s?a\b|b\.?\s?t\.?\s?h\.?\s?m\b|"
+    r"b\.?\s?h\.?\s?m\b|bsw\b|btfp\b|bvc\b|afu\b|afsal[\s-]*ul[\s-]*ulama\b|"
+    r"fyug\b|fyugp\b|cufyugp\b|cufyvp\b|cbcss[\s-]*ug\b|cucbcss\b|ccssug\b|"
+    r"ug\b|undergraduate|ll\.?\s?b\b|b\.?\s?a\.\s?ll\.?\s?b|b\.?\s?com\.?,?\s?ll\.?\s?b|"
+    r"b\.?\s?b\.?\s?a\.?,?\s?ll\.?\s?b"
+    r")",
+    re.IGNORECASE,
+)
+
+_PG_RE = re.compile(
+    r"\b("
+    r"m\.?\s?a\b|m\.?\s?sc\b|m\.?\s?com\b|m\.?\s?b\.?\s?a\b|m\.?\s?c\.?\s?a\b|"
+    r"m\.?\s?ed\b|m\.?\s?tech\b|m\.?\s?phil\b|m\.?\s?p\.?\s?ed\b|m\.?\s?s\.?\s?w\b|"
+    r"m\.?\s?t\.?\s?t\.?\s?m\b|m\.?\s?des\b|mbe\b|ll\.?\s?m\b|pg\b|post\s?graduate|"
+    r"postgraduate|ph\.?\s?d\b|phd\b|entrance|cu[\s-]*cet\b|cucet\b|pgcap\b|ugcap\b|ipcap\b|"
+    r"pg\s+diploma|integrated\s+m"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def classify_audience(title: str) -> str:
+    """Return 'ug', 'pg', or 'general' for routing between Telegram channels."""
+    has_ug = bool(_UG_RE.search(title))
+    has_pg = bool(_PG_RE.search(title))
+    if has_ug and not has_pg:
+        return "ug"
+    if has_pg and not has_ug:
+        return "pg"
+    return "general"
+
+
+def get_telegram_targets(audience: str) -> List[str]:
+    """Route UG -> UG channel, PG -> PG channel, General -> both channels (plus personal DM if set)."""
+    ug_ch = os.environ.get("TELEGRAM_UG_CHANNEL", "").strip()
+    pg_ch = os.environ.get("TELEGRAM_PG_CHANNEL", "").strip()
+    dm_raw = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    dms = [c.strip() for c in dm_raw.split(",") if c.strip()]
+
+    targets: List[str] = []
+    if audience == "ug" and ug_ch:
+        targets.append(ug_ch)
+    elif audience == "pg" and pg_ch:
+        targets.append(pg_ch)
+    else:
+        if ug_ch:
+            targets.append(ug_ch)
+        if pg_ch:
+            targets.append(pg_ch)
+
+    targets.extend(dms)
+    # Deduplicate preserving order
+    unique: List[str] = []
+    for t in targets:
+        if t and t not in unique:
+            unique.append(t)
+    return unique
 
 
 def load_seen() -> set[str]:
@@ -88,13 +151,11 @@ def main() -> int:
     if args.force_latest:
         to_process = _pick_first_run(items)
     elif not seen:
-        # First-run flood protection: send 1 latest per category, mark rest as seen
         to_process = _pick_first_run(items)
         for it in items:
             if it not in to_process:
                 seen.add(it.dedup_key)
     else:
-        # Prioritize postponements & cancellations first
         new_items = [it for it in items if it.dedup_key not in seen]
         new_items.sort(key=lambda x: 0 if x.category == "postponement" else 1)
         to_process = new_items[: args.max_posts]
@@ -111,10 +172,12 @@ def main() -> int:
         print("No new Calicut University updates found.")
         return 0
 
-    tg_enabled = bool(
-        os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-        and os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    has_tg_target = bool(
+        os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        or os.environ.get("TELEGRAM_UG_CHANNEL", "").strip()
+        or os.environ.get("TELEGRAM_PG_CHANNEL", "").strip()
     )
+    tg_enabled = bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip() and has_tg_target)
     wa_enabled = is_whatsapp_configured()
     ig_enabled = is_instagram_configured()
     if not args.dry_run and not tg_enabled and not wa_enabled and not ig_enabled:
@@ -127,19 +190,22 @@ def main() -> int:
     for idx, update in enumerate(to_process, start=1):
         img_path = OUTPUT_DIR / f"{update.item_id}.png"
         caption = build_caption(update.title, update.published_date, update.category, update.url)
+        audience = classify_audience(update.title)
         render_update_poster(update.title, update.published_date, update.category, img_path)
         (OUTPUT_DIR / f"{update.item_id}_caption.txt").write_text(caption, encoding="utf-8")
-        print(f"[{idx}/{len(to_process)}] Rendered [{update.category}] {img_path.name}")
+        print(f"[{idx}/{len(to_process)}] Rendered [{update.category} | {audience.upper()}] {img_path.name}")
 
         if args.dry_run:
             rel_jpg = _save_instagram_jpeg(img_path, update.item_id)
-            print(f"DRY RUN — saved {update.item_id}_caption.txt & {rel_jpg}")
+            print(f"DRY RUN — audience={audience}, targets={get_telegram_targets(audience)}, saved {rel_jpg}")
             continue
 
         delivered = False
         if tg_enabled:
-            send_photo_to_telegram(img_path, caption)
-            print(f"Sent [{update.category}] {img_path.name} to Telegram!")
+            targets = get_telegram_targets(audience)
+            readable = [t if t.startswith("@") else "personal_chat" for t in targets]
+            print(f"[ROUTE] audience={audience} -> Telegram targets: {readable}")
+            send_photo_to_telegram(img_path, caption, chat_ids=targets)
             delivered = True
 
         if wa_enabled:
