@@ -49,6 +49,13 @@ def _wait_for_url(url: str, max_wait_s: int = 30) -> None:
     raise RuntimeError(f"Public image URL was not reachable in time: {url}")
 
 
+def _api_base(token: str) -> str:
+    """Use graph.instagram.com for Instagram Login tokens (IG...), else graph.facebook.com."""
+    if token.startswith("IG"):
+        return f"https://graph.instagram.com/{GRAPH_VERSION}"
+    return f"https://graph.facebook.com/{GRAPH_VERSION}"
+
+
 def _create_container(
     ig_user_id: str,
     token: str,
@@ -56,7 +63,7 @@ def _create_container(
     caption: str,
     collaborators: List[str],
 ) -> str:
-    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{ig_user_id}/media"
+    endpoint = f"{_api_base(token)}/{ig_user_id}/media"
     data = {
         "image_url": image_url,
         "caption": caption[:2200],
@@ -78,7 +85,7 @@ def _create_container(
 
 
 def _wait_for_container(creation_id: str, token: str, max_wait_s: int = 60) -> None:
-    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{creation_id}"
+    endpoint = f"{_api_base(token)}/{creation_id}"
     deadline = time.time() + max_wait_s
     while time.time() < deadline:
         resp = requests.get(
@@ -100,7 +107,7 @@ def _wait_for_container(creation_id: str, token: str, max_wait_s: int = 60) -> N
 
 
 def _publish_container(ig_user_id: str, token: str, creation_id: str) -> str:
-    endpoint = f"https://graph.facebook.com/{GRAPH_VERSION}/{ig_user_id}/media_publish"
+    endpoint = f"{_api_base(token)}/{ig_user_id}/media_publish"
     resp = requests.post(
         endpoint,
         data={"creation_id": creation_id, "access_token": token},
