@@ -537,52 +537,110 @@ def render_group_poster(audience: str, updates: List[object], output_path: Path)
     return output_path
 
 
-def build_caption(title: str, published_date: str, category: str, url: str) -> str:
-    """Generate single-update Malayalam caption + hashtags."""
+def _safe_url(raw_url: str) -> str:
+    """Ensure URLs never break mid-link in Telegram/Instagram due to spaces or parentheses."""
+    from urllib.parse import quote
+    u = (raw_url or "").strip()
+    if not u:
+        return "https://www.uoc.ac.in/"
+    return quote(u, safe=":/?&=+#%._-~@!$,;*'").replace("(", "%28").replace(")", "%29")
+
+
+def build_caption(
+    title: str,
+    published_date: str,
+    category: str,
+    url: str,
+    max_chars: int = 2050,
+    html_links: bool = False,
+) -> str:
+    """Generate single-update Malayalam caption + hashtags without ever truncating URLs."""
     style = CATEGORY_STYLE.get(category, CATEGORY_STYLE["notification"])
     ml_date = _format_malayalam_date(published_date)
     date_line = f"📅 തീയതി: {ml_date}\n" if ml_date else ""
-    return (
-        f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി {style['tag_ml']}\n\n"
-        f"📌 {title}\n"
-        f"{date_line}"
-        f"🔗 ലിങ്ക് / PDF: {url}\n\n"
+    clean_url = _safe_url(url)
+
+    if html_links:
+        safe_title = html.escape(title.strip().rstrip(" ,;"))
+        link_line = f'🔗 <a href="{html.escape(clean_url, quote=True)}">ലിങ്ക് / PDF തുറക്കുക</a>\n\n'
+        header = f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി {style['tag_ml']}\n\n📌 "
+    else:
+        safe_title = title.strip().rstrip(" ,;")
+        link_line = f"🔗 ലിങ്ക് / PDF: {clean_url}\n\n"
+        header = f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി {style['tag_ml']}\n\n📌 "
+
+    footer = (
         f"കൂട്ടുകാർക്ക് ഇപ്പോൾ തന്നെ ഷെയർ ചെയ്യൂ! Save & share with your college gang!\n\n"
         f"{style['hashtags']} #KeralaCollegeLife #KeralaStudents "
         f"#TrollCalicutUniversity #TCUNews #MalayalamUpdates #TCU"
     )
+    # Trim title ONLY — never cut inside a URL! (Telegram 1024-char limit applies to visible text)
+    visible_link = "🔗 ലിങ്ക് / PDF തുറക്കുക\n\n" if html_links else link_line
+    overhead = len(header) + 1 + len(date_line) + len(visible_link) + len(footer)
+    title_budget = max(60, max_chars - overhead - 5)
+    if len(safe_title) > title_budget:
+        safe_title = safe_title[: title_budget - 1].rsplit(" ", 1)[0].rstrip(" ,;-") + "…"
+
+    return f"{header}{safe_title}\n{date_line}{link_line}{footer}"
 
 
-def build_group_caption(audience: str, updates: List[object], max_chars: int = 990) -> str:
-    """Generate grouped Malayalam digest caption that fits cleanly inside Telegram/Instagram limits."""
+def build_group_caption(
+    audience: str,
+    updates: List[object],
+    max_chars: int = 990,
+    html_links: bool = False,
+) -> str:
+    """Generate grouped Malayalam digest caption with full clickable links inside Telegram/Instagram limits."""
     if len(updates) == 1:
         u = updates[0]
-        return build_caption(u.title, u.published_date, u.category, u.url)
+        return build_caption(
+            u.title, u.published_date, u.category, u.url,
+            max_chars=max_chars, html_links=html_links,
+        )
 
     astyle = AUDIENCE_STYLE.get(audience, AUDIENCE_STYLE["general"])
     header = f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി — {astyle['tag_ml']} ({len(updates)})\n\n"
+    if html_links:
+        portal_line = (
+            '\n🌐 <a href="https://results.uoc.ac.in/">Results</a> | '
+            '<a href="https://pareekshabhavan.uoc.ac.in/?page=notifications">Notifications</a> | '
+            '<a href="https://cdoe.uoc.ac.in/notification/">CDOE</a>\n'
+        )
+        visible_portal = "\n🌐 Results | Notifications | CDOE\n"
+    else:
+        portal_line = (
+            "\n🌐 https://results.uoc.ac.in/ | https://pareekshabhavan.uoc.ac.in/\n"
+        )
+        visible_portal = portal_line
     footer = (
-        f"\n🌐 വിവരങ്ങൾക്ക്: results.uoc.ac.in | pareekshabhavan.uoc.ac.in\n"
+        f"{portal_line}"
         f"കൂട്ടുകാർക്ക് ഇപ്പോൾ തന്നെ ഷെയർ ചെയ്യൂ!\n\n"
         f"{astyle['hashtags']} #KeralaCollegeLife #KeralaStudents "
         f"#TrollCalicutUniversity #TCUNews #TCU"
     )
+    visible_footer_len = len(footer) - len(portal_line) + len(visible_portal)
 
-    budget = max(120, max_chars - len(header) - len(footer) - 40)
+    budget = max(120, max_chars - len(header) - visible_footer_len - 45)
     lines: List[str] = []
     used = 0
     remaining = 0
     for i, u in enumerate(updates, start=1):
         cat_info = CATEGORY_STYLE.get(getattr(u, "category", "notification"), CATEGORY_STYLE["notification"])
         title_cap = 110 if max_chars <= 1100 else 180
-        line = f"{i}. [{cat_info['short']}] {_shorten_title(u.title, title_cap)}"
-        if used + len(line) + 1 > budget:
+        short_t = _shorten_title(u.title.rstrip(" ,;"), title_cap)
+        visible_line = f"{i}. [{cat_info['short']}] {short_t}"
+        if html_links:
+            u_url = _safe_url(getattr(u, "url", ""))
+            line = f'{i}. [{cat_info["short"]}] <a href="{html.escape(u_url, quote=True)}">{html.escape(short_t)}</a>'
+        else:
+            line = visible_line
+        if used + len(visible_line) + 1 > budget:
             remaining = len(updates) - i + 1
             break
         lines.append(line)
-        used += len(line) + 1
+        used += len(visible_line) + 1
 
     if remaining > 0:
-        lines.append(f"... + {remaining} കൂടുതൽ അപ്ഡേറ്റുകൾ uoc.ac.in-ൽ!")
+        lines.append(f"... + {remaining} കൂടുതൽ അപ്ഡേറ്റുകൾ https://www.uoc.ac.in/ പോർട്ടലിൽ!")
 
     return header + "\n".join(lines) + "\n" + footer

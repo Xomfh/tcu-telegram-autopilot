@@ -13,13 +13,17 @@ import requests
 def _send_single(token: str, target_chat_id: str, image_path: Path, safe_caption: str, max_retries: int = 3) -> dict:
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
     last_exc: Exception | None = None
+    use_html = "<a href=" in safe_caption
 
     for attempt in range(1, max_retries + 1):
+        form_data = {"chat_id": target_chat_id, "caption": safe_caption}
+        if use_html:
+            form_data["parse_mode"] = "HTML"
         try:
             with open(image_path, "rb") as img:
                 resp = requests.post(
                     url,
-                    data={"chat_id": target_chat_id, "caption": safe_caption},
+                    data=form_data,
                     files={"photo": (image_path.name, img, "image/png")},
                     timeout=45,
                 )
@@ -36,6 +40,13 @@ def _send_single(token: str, target_chat_id: str, image_path: Path, safe_caption
             payload = resp.json()
         except Exception:
             payload = {"ok": False, "status_code": resp.status_code, "raw": resp.text[:300]}
+
+        # If HTML parsing fails (e.g., caption length/entity quirk), fall back cleanly to plain text
+        if use_html and resp.status_code == 400 and "entit" in str(payload).lower():
+            import re as _re
+            use_html = False
+            safe_caption = _re.sub(r"<[^>]+>", "", safe_caption)[:1020]
+            continue
 
         if resp.status_code >= 500 and attempt < max_retries:
             wait_s = attempt * 3
@@ -81,7 +92,13 @@ def send_photo_to_telegram(
     if not targets:
         raise RuntimeError("No Telegram target chat_id/channel configured.")
 
-    safe_caption = caption[:1020]
+    # Never slice in the middle of an HTML <a> tag or URL
+    if "<a href=" in caption:
+        safe_caption = caption
+    elif len(caption) > 1020:
+        safe_caption = caption[:1020].rsplit("\n", 1)[0]
+    else:
+        safe_caption = caption
     results: List[dict] = []
     errors: List[str] = []
 

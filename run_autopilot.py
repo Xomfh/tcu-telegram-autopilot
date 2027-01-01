@@ -195,8 +195,8 @@ def main() -> int:
     for idx, (audience, group_items) in enumerate(groups.items(), start=1):
         slug = group_items[0].item_id if len(group_items) == 1 else f"digest_{audience}_{stamp}"
         img_path = OUTPUT_DIR / f"{slug}.png"
-        tg_caption = build_group_caption(audience, group_items, max_chars=990)
-        ig_caption = build_group_caption(audience, group_items, max_chars=2050)
+        tg_caption = build_group_caption(audience, group_items, max_chars=990, html_links=True)
+        ig_caption = build_group_caption(audience, group_items, max_chars=2050, html_links=False)
 
         render_group_poster(audience, group_items, img_path)
         (OUTPUT_DIR / f"{slug}_caption.txt").write_text(ig_caption, encoding="utf-8")

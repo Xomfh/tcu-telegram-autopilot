@@ -215,13 +215,186 @@ def fetch_uoc_news(limit: int = 8, timeout: int = 20) -> List[CuUpdate]:
     return items
 
 
+CDOE_NOTIF_URL = "https://cdoe.uoc.ac.in/notification/"
+ADMISSION_NEWS_URL = "https://admission.uoc.ac.in/admissionnews"
+
+_MEDIA_RELEVANCE_RE = re.compile(
+    r"(കാലിക്കറ്റ്\s*(സർവകലാശാല|യൂണിവേഴ്സിറ്റി|വി\.?\s*സി|സർവ്വകലാശാല)|"
+    r"calicut\s*university|university\s*of\s*calicut|തേഞ്ഞിപ്പലം\s*സർവകലാശാല|"
+    r"പരീക്ഷാഭവൻ|pareeksha\s*bhavan|\bfyugp\b|\bpgcap\b|\bugcap\b|\bcdoe\b)",
+    re.IGNORECASE,
+)
+_MEDIA_GENERIC_RE = re.compile(
+    r"^\s*(calicut\s*university|university\s*of\s*calicut|കാലിക്കറ്റ്\s*(സർവകലാശാല|യൂണിവേഴ്സിറ്റി)|news|home)\s*$",
+    re.IGNORECASE,
+)
+
+
+def fetch_cdoe_notifications(limit: int = 5, timeout: int = 20) -> List[CuUpdate]:
+    """Fetch Distance Education / CDOE notifications (cdoe.uoc.ac.in has a legacy SSL cert)."""
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    resp = requests.get(CDOE_NOTIF_URL, headers=HEADERS, timeout=timeout, verify=False)
+    resp.raise_for_status()
+    items: List[CuUpdate] = []
+    seen_hrefs = set()
+    for m in re.finditer(r"<a[^>]+href=['\"](?P<href>[^'\"]+\.pdf)['\"][^>]*>(?P<title>[\s\S]*?)</a>", resp.text, re.IGNORECASE):
+        href = html.unescape(m.group("href").strip())
+        if "cdoe.uoc.ac.in/wp-content/uploads/" not in href or href in seen_hrefs:
+            continue
+        title = _clean_text(m.group("title"))
+        if not title or len(title) < 16:
+            continue
+        seen_hrefs.add(href)
+        ym = re.search(r"/uploads/(\d{4})/(\d{2})/", href)
+        pub_date = f"{ym.group(1)}-{ym.group(2)}" if ym else ""
+        # Skip stale archived notices older than the current/previous month
+        if ym:
+            from datetime import datetime, timezone
+            now_utc = datetime.now(timezone.utc)
+            months_old = (now_utc.year - int(ym.group(1))) * 12 + (now_utc.month - int(ym.group(2)))
+            if months_old > 1:
+                continue
+        dk = _dedup_key(title)
+        cat = _classify("notification", f"CDOE {title}")
+        items.append(
+            CuUpdate(
+                item_id=f"cdoe_{dk}",
+                dedup_key=dk,
+                category=cat,
+                title=title if "cdoe" in title.lower() or "online" in title.lower() else f"CDOE (Distance): {title}",
+                published_date=pub_date,
+                source="CDOE (Distance Education)",
+                url=href,
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+def fetch_admission_news(limit: int = 5, timeout: int = 20) -> List[CuUpdate]:
+    """Fetch official Calicut University Admission / Entrance / CAP updates."""
+    resp = requests.get(ADMISSION_NEWS_URL, headers=HEADERS, timeout=timeout)
+    resp.raise_for_status()
+    items: List[CuUpdate] = []
+    seen_hrefs = set()
+    for m in re.finditer(r"<a[^>]+href=['\"](?P<href>[^'\"]*downloads/[^'\"]+\.pdf)['\"][^>]*>(?P<title>[\s\S]*?)</a>", resp.text, re.IGNORECASE):
+        href = html.unescape(m.group("href").strip())
+        if not href.startswith("http"):
+            href = "https://admission.uoc.ac.in/" + href.lstrip("/")
+        if href in seen_hrefs:
+            continue
+        title = _clean_text(m.group("title"))
+        if not title or len(title) < 14:
+            continue
+        seen_hrefs.add(href)
+        dk = _dedup_key(title)
+        cat = _classify("notification", title)
+        items.append(
+            CuUpdate(
+                item_id=f"adm_{dk}",
+                dedup_key=dk,
+                category=cat,
+                title=title,
+                published_date="",
+                source="CU Admission Portal",
+                url=href,
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+def fetch_cu_media_news(limit: int = 5, max_age_hours: int = 24, timeout: int = 15) -> List[CuUpdate]:
+    """Fetch fresh Calicut University news from Mathrubhumi, Manorama, Madhyamam, Asianet, OneIndia, Samakalika Malayalam, DoolNews, Zayan & SelectYourUniversity via Google News RSS."""
+    import email.utils
+    import xml.etree.ElementTree as ET
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import quote
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    cutoff = datetime.now(ist) - timedelta(hours=max_age_hours)
+    queries = [
+        (
+            '("Calicut University" OR "University of Calicut") '
+            '(site:mathrubhumi.com OR site:manoramaonline.com OR site:madhyamam.com '
+            'OR site:asianetnews.com OR site:malayalam.oneindia.com '
+            'OR site:samakalikamalayalam.com OR site:doolnews.com '
+            'OR site:zayan.in OR site:selectyouruniversity.com)',
+            "en", "IN:en",
+        ),
+        (
+            '("കാലിക്കറ്റ് സർവകലാശാല" OR "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി") '
+            '(site:mathrubhumi.com OR site:manoramaonline.com OR site:madhyamam.com '
+            'OR site:asianetnews.com OR site:malayalam.oneindia.com '
+            'OR site:samakalikamalayalam.com OR site:doolnews.com)',
+            "ml", "IN:ml",
+        ),
+        ('"Calicut University"', "en", "IN:en"),
+        ('"കാലിക്കറ്റ് സർവകലാശാല"', "ml", "IN:ml"),
+        ('"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"', "ml", "IN:ml"),
+    ]
+    items: List[CuUpdate] = []
+    seen_norm = set()
+
+    for q, hl, ceid in queries:
+        rss_url = f"https://news.google.com/rss/search?q={quote(q + ' when:2d')}&hl={hl}&gl=IN&ceid={ceid}"
+        try:
+            resp = requests.get(rss_url, headers=HEADERS, timeout=timeout)
+            if resp.status_code != 200 or not resp.text:
+                continue
+            root = ET.fromstring(resp.text)
+        except Exception:
+            continue
+
+        for it in root.findall(".//item"):
+            raw_title = _clean_text(it.findtext("title") or "")
+            link = (it.findtext("link") or "").strip()
+            pub_raw = (it.findtext("pubDate") or "").strip()
+            src = _clean_text(it.findtext("source") or "Kerala News")
+            try:
+                dt_ist = email.utils.parsedate_to_datetime(pub_raw).astimezone(ist)
+            except Exception:
+                continue
+            if dt_ist < cutoff:
+                continue
+            clean_title = re.sub(r"\s*-\s*[^-]+$", "", raw_title).strip() if " - " in raw_title else raw_title
+            if _MEDIA_GENERIC_RE.match(clean_title) or len(clean_title) < 18:
+                continue
+            if not _MEDIA_RELEVANCE_RE.search(raw_title):
+                continue
+            dk = _dedup_key(clean_title)
+            if dk in seen_norm:
+                continue
+            seen_norm.add(dk)
+            items.append(
+                CuUpdate(
+                    item_id=f"media_{dk}",
+                    dedup_key=dk,
+                    category="news",
+                    title=f"{clean_title} ({src})",
+                    published_date=dt_ist.strftime("%Y-%m-%d"),
+                    source=src,
+                    url=link,
+                )
+            )
+            if len(items) >= limit:
+                return items
+    return items
+
+
 def fetch_all_updates() -> List[CuUpdate]:
-    """Fetch all official CU feeds safely — one slow portal never blocks the rest."""
+    """Fetch all official CU feeds + verified Manorama/Mathrubhumi/Kerala CU news safely."""
     fetchers = [
         ("results", fetch_results),
         ("notifications", fetch_pb_notifications),
         ("timetables", fetch_pb_timetables),
+        ("cdoe", fetch_cdoe_notifications),
+        ("admissions", fetch_admission_news),
         ("news", fetch_uoc_news),
+        ("media_news", fetch_cu_media_news),
     ]
     all_items: List[CuUpdate] = []
     seen_dk = set()
@@ -241,5 +414,5 @@ def fetch_all_updates() -> List[CuUpdate]:
 
 if __name__ == "__main__":
     updates = fetch_all_updates()
-    for u in updates[:12]:
-        print(f"[{u.category.upper()}] ({u.published_date or 'Latest'}) {u.title[:90]} -> {u.url}")
+    for u in updates[:25]:
+        print(f"[{u.category.upper()}] ({u.published_date or 'Latest'}) [{u.source}] {u.title[:85]}")

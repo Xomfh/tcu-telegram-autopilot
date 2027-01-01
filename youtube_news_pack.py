@@ -149,11 +149,24 @@ def _parse_item_date(raw: str) -> Optional[datetime.date]:
 def fetch_kerala_news_for_date(target_date: datetime.date) -> list[dict[str, str]]:
     """Fetch verified Calicut University news published on target_date (IST) from major Kerala outlets."""
     queries = [
+        (
+            '("Calicut University" OR "University of Calicut") '
+            '(site:mathrubhumi.com OR site:manoramaonline.com OR site:madhyamam.com '
+            'OR site:asianetnews.com OR site:malayalam.oneindia.com '
+            'OR site:samakalikamalayalam.com OR site:doolnews.com '
+            'OR site:zayan.in OR site:selectyouruniversity.com)',
+            "en", "IN:en",
+        ),
+        (
+            '("കാലിക്കറ്റ് സർവകലാശാല" OR "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി") '
+            '(site:mathrubhumi.com OR site:manoramaonline.com OR site:madhyamam.com '
+            'OR site:asianetnews.com OR site:malayalam.oneindia.com '
+            'OR site:samakalikamalayalam.com OR site:doolnews.com)',
+            "ml", "IN:ml",
+        ),
         ('"Calicut University"', "en", "IN:en"),
         ('"കാലിക്കറ്റ് സർവകലാശാല"', "ml", "IN:ml"),
         ('"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"', "ml", "IN:ml"),
-        ('Calicut University site:manoramaonline.com OR site:mathrubhumi.com', "en", "IN:en"),
-        ('കാലിക്കറ്റ് സർവകലാശാല site:manoramaonline.com OR site:mathrubhumi.com', "ml", "IN:ml"),
     ]
     seen_titles: set[str] = set()
     items: list[dict[str, str]] = []
