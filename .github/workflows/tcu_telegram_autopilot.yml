@@ -13,7 +13,7 @@ on:
         type: choice
         options: ["false", "true"]
       daily_yt_now:
-        description: "Send yesterday's 9 AM IST Daily News YouTube + NotebookLM pack to personal DM now"
+        description: "Run a YouTube + NotebookLM video check now for unseen updates (scheduled: 8 AM, 11 AM, 1 PM, 4 PM, 5 PM, 8 PM IST)"
         required: false
         default: "false"
         type: choice
@@ -56,8 +56,17 @@ jobs:
           else
             python run_autopilot.py --check-only
           fi
-          NOW_IST_HM=$(TZ=Asia/Kolkata date +%H%M)
-          if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ] || { [ "$NOW_IST_HM" -ge 900 ] && [ "$NOW_IST_HM" -le 949 ]; }; then
+          NOW_IST_H=$(TZ=Asia/Kolkata date +%H)
+          NOW_IST_M=$(TZ=Asia/Kolkata date +%M)
+          IN_YT_SLOT=false
+          case "$NOW_IST_H" in
+            08|11|13|16|17|20)
+              if [ "$((10#$NOW_IST_M))" -le 49 ]; then
+                IN_YT_SLOT=true
+              fi
+              ;;
+          esac
+          if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ] || [ "$IN_YT_SLOT" = "true" ]; then
             echo "need_yt_thumb=true" >> "$GITHUB_OUTPUT"
           else
             echo "need_yt_thumb=false" >> "$GITHUB_OUTPUT"
@@ -130,8 +139,6 @@ jobs:
         run: |
           if [ "${{ github.event.inputs.daily_yt_now }}" = "true" ]; then
             python youtube_news_pack.py --daily-force
-          elif [ "${{ steps.check.outputs.has_updates }}" = "true" ] && [ "${{ github.event.inputs.force_latest }}" != "true" ] && [ -f output/latest_batch.json ]; then
-            python youtube_news_pack.py --daily-auto --instant-batch output/latest_batch.json
           else
             python youtube_news_pack.py --daily-auto
           fi

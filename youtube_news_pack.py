@@ -1,20 +1,16 @@
 """Automated Malayalam YouTube + NotebookLM (Gemini Notebook) video pack generator for TCU.
 
-Two modes (both ALWAYS generate long-form Explainer video packs — NEVER Shorts!):
-1. Daily 9:00 AM IST News Bulletin:
-   Bundles ALL Calicut University news from the PREVIOUS calendar day (IST) across
-   major Kerala channels (Manorama, Mathrubhumi, Asianet News, MediaOne, News18,
-   DoolNews, Kerala Kaumudi, etc.) + official UoC portal updates into ONE single
-   Daily News video pack. Skips cleanly if nothing appeared yesterday.
-2. Same-day Instant Update Pack:
-   When run_autopilot.py detects new official portal updates during the day,
-   packages them into ONE long-form Explainer video pack and sends the ready-to-use
-   files straight to the owner's personal Telegram DM (TELEGRAM_CHAT_ID).
+Scheduled IST video slots (ALWAYS long-form 16:9 Explainer videos — NEVER Shorts!):
+  8:00 AM, 11:00 AM, 1:00 PM, 4:00 PM, 5:00 PM, 8:00 PM IST
 
-Note: Direct NotebookLM video rendering and YouTube Studio monetization toggles are
-not exposed by public APIs for standard channels, so this delivers the complete
-ready-to-upload pack directly to your Telegram DM every morning at 9:00 AM IST and
-whenever new updates arrive.
+At each slot:
+- Collects Calicut University news across major Kerala outlets (Manorama, Mathrubhumi,
+  Asianet News, MediaOne, News18, DoolNews, Kerala Kaumudi, etc.) + official UoC portals
+  from yesterday & today (IST).
+- Filters out any item already covered in an earlier video via `seen_news_keys`.
+- If NO new updates/news are found for that slot, SKIPS cleanly (no video generated/posted).
+- Otherwise bundles all unseen updates into ONE categorized 16:9 Whiteboard Explainer video,
+  sends the pack + thumbnail + playable MP4 to personal Telegram DM, and uploads to YouTube.
 """
 
 from __future__ import annotations
@@ -42,6 +38,15 @@ LATEST_BATCH_FILE = ROOT / "output" / "latest_batch.json"
 PACKS_DIR = ROOT / "output" / "youtube_packs"
 
 IST = timezone(timedelta(hours=5, minutes=30))
+# Scheduled video hours in IST (hour 0-23 -> display label)
+VIDEO_SLOTS_IST: dict[int, str] = {
+    8: "8:00 AM",
+    11: "11:00 AM",
+    13: "1:00 PM",
+    16: "4:00 PM",
+    17: "5:00 PM",
+    20: "8:00 PM",
+}
 YOUTUBE_CHANNEL_URL = "https://www.youtube.com/@trollcalicutuniversity"
 STUDY_GROUP_LINK = "https://linktr.ee/troll_calicut_university"
 
@@ -93,16 +98,27 @@ _MONTHS = {
 
 def _load_yt_state() -> dict[str, Any]:
     if not YT_STATE_FILE.exists():
-        return {"last_daily_date": "", "last_daily_count": 0, "seen_news_keys": []}
+        return {
+            "last_daily_date": "",
+            "last_daily_count": 0,
+            "completed_slots": [],
+            "seen_news_keys": [],
+        }
     try:
         data = json.loads(YT_STATE_FILE.read_text(encoding="utf-8"))
         return {
             "last_daily_date": str(data.get("last_daily_date", "")),
             "last_daily_count": int(data.get("last_daily_count", 0)),
+            "completed_slots": list(data.get("completed_slots", [])),
             "seen_news_keys": list(data.get("seen_news_keys", [])),
         }
     except Exception:
-        return {"last_daily_date": "", "last_daily_count": 0, "seen_news_keys": []}
+        return {
+            "last_daily_date": "",
+            "last_daily_count": 0,
+            "completed_slots": [],
+            "seen_news_keys": [],
+        }
 
 
 def _save_yt_state(state: dict[str, Any]) -> None:
@@ -110,7 +126,8 @@ def _save_yt_state(state: dict[str, Any]) -> None:
     clean = {
         "last_daily_date": state.get("last_daily_date", ""),
         "last_daily_count": int(state.get("last_daily_count", 0)),
-        "seen_news_keys": list(state.get("seen_news_keys", []))[-400:],
+        "completed_slots": list(state.get("completed_slots", []))[-120:],
+        "seen_news_keys": list(state.get("seen_news_keys", []))[-600:],
     }
     YT_STATE_FILE.write_text(json.dumps(clean, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -273,25 +290,35 @@ def _group_sections(items: list[dict[str, str]]) -> dict[str, list[dict[str, str
     return {k: v for k, v in buckets.items() if v}
 
 
-def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) -> Path:
+def build_pack_files(
+    mode: str,
+    label_date: str,
+    items: list[dict[str, str]],
+    slot_label: str = "",
+) -> Path:
     now_ist = datetime.now(IST)
     stamp = now_ist.strftime("%Y-%m-%d_%H%M")
-    pack_id = f"{label_date}_daily_9am" if mode == "daily" else f"{stamp}_update_video"
+    slot_slug = re.sub(r"[^a-z0-9]+", "", slot_label.lower()) if slot_label else ""
+    if mode == "daily":
+        pack_id = f"{label_date}_slot_{slot_slug}" if slot_slug else f"{label_date}_daily"
+    else:
+        pack_id = f"{stamp}_update_video"
     pack_dir = PACKS_DIR / pack_id
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     sections = _group_sections(items)
     total = len(items)
     is_daily = mode == "daily"
+    display_slot = slot_label or now_ist.strftime("%I:%M %p").lstrip("0")
 
     if is_daily:
-        heading = f"ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി (TCU) — ഡെയിലി ന്യൂസ് ({label_date})"
+        heading = f"ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി (TCU) — {display_slot} അപ്ഡേറ്റ്സ് ({label_date})"
         title_opts = [
-            f"Calicut University Daily News ({label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്",
-            f"ഇന്നത്തെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകൾ | TCU Daily News {label_date}",
+            f"Calicut University News ({display_slot} | {label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്",
+            f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി {display_slot} പ്രധാന വാർത്തകൾ | TCU Updates ({label_date})",
             f"CALICUT UNIVERSITY DAILY NEWS | Results, Exams & News ({label_date})",
         ]
-        thumb_hook = f"ഡെയിലി ന്യൂസ്\n{total} അപ്ഡേറ്റ്സ്!"
+        thumb_hook = f"{display_slot}\n{total} അപ്ഡേറ്റ്സ്!"
     else:
         heading = f"ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി (TCU) — ലേറ്റസ്റ്റ് അപ്ഡേറ്റ് ({label_date})"
         first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
@@ -307,13 +334,13 @@ def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) ->
         f"# {heading}",
         "",
         "**ചാനൽ:** Troll Calicut University (TCU)",
-        f"**തീയതി:** {label_date} | **തയ്യാറാക്കിയ സമയം:** {now_ist.strftime('%Y-%m-%d %H:%M IST')}",
+        f"**തീയതി:** {label_date} | **സ്ലോട്ട്:** {display_slot} IST | **തയ്യാറാക്കിയ സമയം:** {now_ist.strftime('%Y-%m-%d %H:%M IST')}",
         f"**ആകെ വാർത്തകൾ / അപ്ഡേറ്റുകൾ:** {total} എണ്ണം",
         "",
         "## പ്രധാന ആമുഖം",
         (
-            f"{label_date}-ൽ പ്രമുഖ വാർത്താ ചാനലുകളിലും (മനോരമ, മാതൃഭൂമി, ഏഷ്യാനെറ്റ്, മീഡിയവൺ, ന്യൂസ്18 തുടങ്ങിയവ) "
-            f"ഔദ്യോഗിക കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പോർട്ടലുകളിലും വന്ന ആകെ {total} പ്രധാന വാർത്തകളും അപ്ഡേറ്റുകളുമാണ് ഈ ബുള്ളറ്റിനിൽ ഉള്ളത്."
+            f"{display_slot} ബുള്ളറ്റിനിൽ പ്രമുഖ വാർത്താ ചാനലുകളിലും (മനോരമ, മാതൃഭൂമി, ഏഷ്യാനെറ്റ്, മീഡിയവൺ, ന്യൂസ്18 തുടങ്ങിയവ) "
+            f"ഔദ്യോഗിക കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പോർട്ടലുകളിലും പുതുതായി വന്ന ആകെ {total} പ്രധാന വാർത്തകളും അപ്ഡേറ്റുകളുമാണ് ഉള്ളത്."
             if is_daily
             else f"കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റിയിൽ നിന്നും ഇപ്പോൾ പുറത്തുവന്ന {total} പുതിയ ഔദ്യോഗിക അപ്ഡേറ്റുകളുടെ വിശദാംശങ്ങളാണ് ഈ വീഡിയോയിൽ."
         ),
@@ -352,7 +379,7 @@ def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) ->
         "- Review producer notes: ON (റണ്ടറിങ്ങിന് മുൻപ് തീയതികളും കോഴ്സുകളും ഒന്ന് പരിശോധിക്കുക)\n"
         "- Monetization Tip: വീഡിയോ 8 മിനിറ്റിലധികം വന്നാൽ YouTube Studio-യിൽ Mid-roll ads കൂടി ON ചെയ്യാം.\n\n"
         "COPY-PASTE STEERING PROMPT:\n"
-        f'ഇത് "Troll Calicut University" എന്ന യൂട്യൂബ് ചാനലിന് വേണ്ടിയുള്ള {"രാവിലെ 9 മണി ഡെയിലി ന്യൂസ് ബുള്ളറ്റിൻ" if is_daily else "വിശദമായ അപ്ഡേറ്റ് വീഡിയോ"} ആണ്.\n'
+        f'ഇത് "Troll Calicut University" എന്ന യൂട്യൂബ് ചാനലിന് വേണ്ടിയുള്ള {display_slot + " ന്യൂസ് ബുള്ളറ്റിൻ" if is_daily else "വിശദമായ അപ്ഡേറ്റ് വീഡിയോ"} ആണ്.\n'
         "സോഴ്സിൽ നൽകിയ എല്ലാ വാർത്തകളും അപ്ഡേറ്റുകളും ഒരൊറ്റ നീളമുള്ള Landscape (Explainer) വീഡിയോയിൽ വിഭാഗം തിരിച്ച് ക്രമമായി അവതരിപ്പിക്കുക.\n"
         "- ലളിതവും വ്യക്തവും ഊർജ്ജസ്വലവുമായ സംസാരഭാഷാ മലയാളത്തിൽ വിശദമായി അവതരിപ്പിക്കുക (Short അല്ല, പൂർണ്ണമായ ന്യൂസ് വീഡിയോ ശൈലിയിൽ).\n"
         "- കോഴ്സ് പേരുകൾ, സെമസ്റ്റർ നമ്പർ, അഡ്മിഷൻ വർഷം (ഉദാ: FYUGP, CBCSS, CDOE/SDE), തീയതികൾ, വാർത്താ ഉറവിടം, വെബ്സൈറ്റ് പേരുകൾ (results.uoc.ac.in, pareekshabhavan.uoc.ac.in, uoc.ac.in) എന്നിവ മാറ്റാതെ കൃത്യമായി പറയുക.\n"
@@ -460,17 +487,27 @@ def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) ->
     return pack_dir
 
 
-def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: int) -> bool:
+def send_pack_to_telegram_dm(
+    pack_dir: Path,
+    mode: str,
+    label_date: str,
+    total: int,
+    slot_label: str = "",
+) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         print("[INFO] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing — skipping Telegram DM delivery.")
         return False
 
-    label = "🌅 9:00 AM Daily News Pack" if mode == "daily" else "🎬 പുതിയ YouTube Video Pack"
+    label = (
+        f"🎬 {slot_label} IST News Pack"
+        if mode == "daily" and slot_label
+        else ("🎬 Daily News Pack" if mode == "daily" else "🎬 പുതിയ YouTube Video Pack")
+    )
     msg = (
         f"{label} ({label_date})\n"
-        f"ആകെ വാർത്തകൾ/അപ്ഡേറ്റുകൾ: {total} എണ്ണം\n"
+        f"ആകെ പുതിയ വാർത്തകൾ/അപ്ഡേറ്റുകൾ: {total} എണ്ണം\n"
         "ഫോർമാറ്റ്: Long-form Explainer (Short അല്ല)\n\n"
         "താഴെ അയച്ചിട്ടുള്ള 1280×720 Thumbnail + 3 ഫയലുകൾ Gemini Notebook / NotebookLM-ലും YouTube Studio-യിലും നേരെ ഉപയോഗിക്കാം.\n"
         "YouTube Studio → Monetization ON ചെയ്യാൻ മറക്കരുത്!"
@@ -512,7 +549,12 @@ def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: 
         return False
 
 
-def _send_video_to_telegram_dm(mp4_path: Path, label_date: str, mode: str) -> bool:
+def _send_video_to_telegram_dm(
+    mp4_path: Path,
+    label_date: str,
+    mode: str,
+    slot_label: str = "",
+) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id or not mp4_path.exists():
@@ -521,7 +563,7 @@ def _send_video_to_telegram_dm(mp4_path: Path, label_date: str, mode: str) -> bo
     if size_mb > 48:
         print(f"[WARN] Video too large for Telegram Bot API ({size_mb:.1f} MB > 48 MB) — skipping DM video.")
         return False
-    label = "9:00 AM Daily News" if mode == "daily" else "Latest Update"
+    label = f"{slot_label} IST News" if (mode == "daily" and slot_label) else ("Daily News" if mode == "daily" else "Latest Update")
     caption = f"🎬 TCU 16:9 YouTube Video ({label} — {label_date}) | Short അല്ല"
     try:
         with mp4_path.open("rb") as vf:
@@ -551,12 +593,14 @@ def _maybe_render_and_upload_youtube(
     label_date: str,
     items: list[dict[str, str]],
     dry_run: bool = False,
+    slot_label: str = "",
 ) -> Optional[dict[str, str]]:
     is_daily = mode == "daily"
     thumb_path = pack_dir / "thumbnail_1280x720.png"
     mp4_path = pack_dir / "news_video_16x9.mp4"
     source_md = pack_dir / "notebooklm_source.md"
     prompt_file = pack_dir / "notebooklm_prompt.txt"
+    slot_tag = f"{slot_label} | " if slot_label else ""
 
     # 1. Try real Google NotebookLM (Gemini Notebook) Whiteboard Explainer first if configured
     rendered_ok = False
@@ -569,7 +613,11 @@ def _maybe_render_and_upload_youtube(
                 steering_prompt = raw_prompt.split("COPY-PASTE STEERING PROMPT:", 1)[1].strip()
             else:
                 steering_prompt = raw_prompt.strip()
-            nb_title = f"TCU Daily News {label_date}" if is_daily else f"TCU Update {label_date}"
+            nb_title = (
+                f"TCU News {label_date} {slot_label}".strip()
+                if is_daily
+                else f"TCU Update {label_date}"
+            )
             rendered_ok = generate_notebooklm_video(
                 title=nb_title,
                 source_md=source_md,
@@ -604,7 +652,7 @@ def _maybe_render_and_upload_youtube(
         return {"video_id": "DRY_RUN", "watch_url": "", "monetization_url": "", "privacy": "private"}
 
     # 3. Always send the playable 16:9 MP4 straight to the owner's Telegram DM (max 50MB Bot API limit)
-    _send_video_to_telegram_dm(mp4_path, label_date, mode)
+    _send_video_to_telegram_dm(mp4_path, label_date, mode, slot_label=slot_label)
 
     # 4. Upload to YouTube only when YT_* secrets are configured
     try:
@@ -619,7 +667,7 @@ def _maybe_render_and_upload_youtube(
 
     first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
     if is_daily:
-        title = f"Calicut University Daily News ({label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്"
+        title = f"Calicut University News ({slot_tag}{label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്"
     else:
         title = (
             f"Calicut University Update: {first_short}"
@@ -629,7 +677,7 @@ def _maybe_render_and_upload_youtube(
 
     bullets = "\n".join(f"• {it['title']} ({it['source']})" for it in items[:15])
     description = (
-        f"{label_date}-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകളും ഔദ്യോഗിക അപ്ഡേറ്റുകളും!\n\n"
+        f"{label_date} ({slot_label or 'Latest'} IST)-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകളും ഔദ്യോഗിക അപ്ഡേറ്റുകളും!\n\n"
         f"{bullets}\n\n"
         "🔗 Official Portals:\n"
         "• Results: https://results.uoc.ac.in/\n"
@@ -666,12 +714,17 @@ def _maybe_render_and_upload_youtube(
         return None
 
 
-def _notify_yt_uploaded(yt_res: dict[str, str], label_date: str, mode: str) -> None:
+def _notify_yt_uploaded(
+    yt_res: dict[str, str],
+    label_date: str,
+    mode: str,
+    slot_label: str = "",
+) -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id or not yt_res.get("video_id") or yt_res["video_id"] == "DRY_RUN":
         return
-    label = "9:00 AM Daily News" if mode == "daily" else "Latest Update"
+    label = f"{slot_label} IST News" if (mode == "daily" and slot_label) else ("Daily News" if mode == "daily" else "Latest Update")
     msg = (
         f"✅ YouTube 16:9 വീഡിയോ അപ്ലോഡ് ചെയ്തു! ({label} — {label_date})\n"
         f"• Privacy: {yt_res['privacy']}\n"
@@ -691,54 +744,102 @@ def _notify_yt_uploaded(yt_res: dict[str, str], label_date: str, mode: str) -> N
         pass
 
 
-def run_daily_9am(state: dict[str, Any], force: bool = False, dry_run: bool = False) -> int:
-    now_ist = datetime.now(IST)
-    today_str = now_ist.strftime("%Y-%m-%d")
-    yesterday = (now_ist - timedelta(days=1)).date()
-    y_str = yesterday.strftime("%Y-%m-%d")
+def _collect_unseen_updates(state: dict[str, Any], dates: list[datetime.date]) -> tuple[list[dict[str, str]], int, int]:
+    """Fetch Kerala media news + official UoC updates across dates, excluding already-seen keys."""
+    seen_keys = set(state.get("seen_news_keys", []))
+    news_total = 0
+    official_total = 0
+    combined: list[dict[str, str]] = []
 
-    if not force:
-        # Fire once per day during the 09:00–09:49 IST window (driven by 15-min cron-job.org)
-        if not (now_ist.hour == 9 and now_ist.minute <= 49):
-            print(f"[INFO] Not in 9 AM IST Daily News window (now IST: {now_ist.strftime('%H:%M')}) — skipping.")
-            return 0
-        if state.get("last_daily_date") == today_str:
-            print(f"[INFO] Daily 9 AM YouTube news pack already sent for {today_str}.")
-            return 0
+    for d in dates:
+        n_items = fetch_kerala_news_for_date(d)
+        o_items = fetch_official_updates_for_date(d)
+        news_total += len(n_items)
+        official_total += len(o_items)
+        combined.extend(n_items)
+        combined.extend(o_items)
 
-    news_items = fetch_kerala_news_for_date(yesterday)
-    official_items = fetch_official_updates_for_date(yesterday)
-    combined = news_items + official_items
-
-    # Deduplicate by normalized title
     deduped: list[dict[str, str]] = []
     seen_local: set[str] = set()
     for it in combined:
         k = _norm_key(it["title"])
-        if k in seen_local:
+        if k in seen_local or k in seen_keys:
             continue
         seen_local.add(k)
         deduped.append(it)
+    return deduped, news_total, official_total
+
+
+def run_scheduled_slot(state: dict[str, Any], force: bool = False, dry_run: bool = False) -> int:
+    now_ist = datetime.now(IST)
+    today = now_ist.date()
+    yesterday = (now_ist - timedelta(days=1)).date()
+    today_str = today.strftime("%Y-%m-%d")
+
+    if force:
+        slot_label = VIDEO_SLOTS_IST.get(now_ist.hour, now_ist.strftime("%I:%M %p").lstrip("0"))
+        slot_key = f"{today_str}_manual_{now_ist.strftime('%H%M')}"
+    else:
+        slot_label = VIDEO_SLOTS_IST.get(now_ist.hour, "")
+        if not slot_label or now_ist.minute > 49:
+            slots_str = ", ".join(VIDEO_SLOTS_IST.values())
+            print(
+                f"[INFO] Outside scheduled video slots ({slots_str} IST) "
+                f"— now IST: {now_ist.strftime('%H:%M')} — skipping."
+            )
+            return 0
+        slot_key = f"{today_str}_{now_ist.hour:02d}"
+        if slot_key in state.get("completed_slots", []):
+            print(f"[INFO] Video slot {slot_label} ({slot_key}) already processed today — skipping.")
+            return 0
+
+    # Check both yesterday and today (IST) and strictly filter out items already sent in earlier slots
+    dates_to_check = [yesterday, today]
+    deduped, news_count, official_count = _collect_unseen_updates(state, dates_to_check)
 
     if not deduped:
-        print(f"[INFO] No Calicut University news/updates found for {y_str} — skipping Daily News video pack.")
-        if not dry_run:
-            state["last_daily_date"] = today_str
-            state["last_daily_count"] = 0
+        print(
+            f"[INFO] No NEW Calicut University updates/news for {slot_label} IST ({today_str}) "
+            "— skipping video creation & posting."
+        )
+        if not dry_run and not force:
+            state.setdefault("completed_slots", []).append(slot_key)
             _save_yt_state(state)
         return 0
 
-    pack_dir = build_pack_files("daily", y_str, deduped)
-    print(f"[INFO] Built Daily 9 AM YouTube pack: {pack_dir} ({len(news_items)} news + {len(official_items)} official = {len(deduped)} unique)")
+    pack_dir = build_pack_files("daily", today_str, deduped, slot_label=slot_label)
+    print(
+        f"[INFO] Built {slot_label} IST YouTube pack: {pack_dir} "
+        f"({len(deduped)} NEW unique item(s); scanned {news_count} news + {official_count} official)"
+    )
     if not dry_run:
-        send_pack_to_telegram_dm(pack_dir, "daily", y_str, len(deduped))
-        yt_res = _maybe_render_and_upload_youtube(pack_dir, "daily", y_str, deduped, dry_run=False)
+        send_pack_to_telegram_dm(pack_dir, "daily", today_str, len(deduped), slot_label=slot_label)
+        yt_res = _maybe_render_and_upload_youtube(
+            pack_dir, "daily", today_str, deduped, dry_run=False, slot_label=slot_label
+        )
         if yt_res:
-            _notify_yt_uploaded(yt_res, y_str, "daily")
+            _notify_yt_uploaded(yt_res, today_str, "daily", slot_label=slot_label)
+
+        # Record all covered titles so subsequent slots never duplicate them
+        seen_keys = list(state.get("seen_news_keys", []))
+        seen_set = set(seen_keys)
+        for it in deduped:
+            k = _norm_key(it["title"])
+            if k not in seen_set:
+                seen_keys.append(k)
+                seen_set.add(k)
+        state["seen_news_keys"] = seen_keys
         state["last_daily_date"] = today_str
         state["last_daily_count"] = len(deduped)
+        if not force:
+            state.setdefault("completed_slots", []).append(slot_key)
         _save_yt_state(state)
     return 0
+
+
+def run_daily_9am(state: dict[str, Any], force: bool = False, dry_run: bool = False) -> int:
+    """Backward-compatible wrapper pointing to the new 6-slot IST scheduler."""
+    return run_scheduled_slot(state, force=force, dry_run=dry_run)
 
 
 def run_instant_batch(batch_path: Path, dry_run: bool = False) -> int:
@@ -766,17 +867,25 @@ def run_instant_batch(batch_path: Path, dry_run: bool = False) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--daily-auto", action="store_true", help="Run 9 AM IST Daily News pack if inside window and not yet sent today")
-    ap.add_argument("--daily-force", action="store_true", help="Force build & send yesterday's Daily News pack now")
-    ap.add_argument("--instant-batch", type=str, default="", help="Path to output/latest_batch.json for instant long-form video pack")
+    ap.add_argument(
+        "--daily-auto",
+        action="store_true",
+        help="Run scheduled IST video slot (8 AM, 11 AM, 1 PM, 4 PM, 5 PM, 8 PM) if new updates exist",
+    )
+    ap.add_argument(
+        "--daily-force",
+        action="store_true",
+        help="Force check & build a video pack now for any unseen updates from yesterday/today",
+    )
+    ap.add_argument("--instant-batch", type=str, default="", help="Manual path to output/latest_batch.json for instant video pack")
     ap.add_argument("--dry-run", action="store_true", help="Build files locally without sending Telegram DM or updating state")
     args = ap.parse_args()
 
     state = _load_yt_state()
     if args.daily_force:
-        run_daily_9am(state, force=True, dry_run=args.dry_run)
+        run_scheduled_slot(state, force=True, dry_run=args.dry_run)
     elif args.daily_auto:
-        run_daily_9am(state, force=False, dry_run=args.dry_run)
+        run_scheduled_slot(state, force=False, dry_run=args.dry_run)
 
     if args.instant_batch:
         run_instant_batch(Path(args.instant_batch), dry_run=args.dry_run)
