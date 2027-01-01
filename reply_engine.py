@@ -413,6 +413,7 @@ def _load_live_cu_context(max_items: int = 30) -> str:
 
 
 _GEMINI_MODELS_CACHE: Optional[list[str]] = None
+_SEARCH_GROUNDING_AVAILABLE: bool = True
 
 
 def _get_gemini_models(api_key: str) -> list[str]:
@@ -423,7 +424,7 @@ def _get_gemini_models(api_key: str) -> list[str]:
 
     preferred = [
         m.strip()
-        for m in os.environ.get("GEMINI_MODELS", "gemini-2.5-flash,gemini-3-flash-preview,gemini-2.5-flash-lite").split(",")
+        for m in os.environ.get("GEMINI_MODELS", "gemini-3-flash-preview,gemini-2.5-flash,gemini-2.5-flash-lite").split(",")
         if m.strip()
     ]
     discovered: list[str] = []
@@ -445,12 +446,13 @@ def _get_gemini_models(api_key: str) -> list[str]:
     for name in preferred + sorted(discovered, reverse=True):
         if name and name not in ordered:
             ordered.append(name)
-    _GEMINI_MODELS_CACHE = ordered[:5] or ["gemini-2.5-flash"]
+    _GEMINI_MODELS_CACHE = ordered[:5] or ["gemini-3-flash-preview"]
     return _GEMINI_MODELS_CACHE
 
 
 def _try_gemini_reply(text: str) -> Optional[str]:
     """Primary free Gemini AI reply with Google Search grounding + live UoC updates."""
+    global _SEARCH_GROUNDING_AVAILABLE
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
@@ -465,7 +467,7 @@ def _try_gemini_reply(text: str) -> Optional[str]:
 
     system_prompt = (
         "You are the friendly Malayalam student support assistant for 'Troll Calicut University (TCU)'. "
-        "Use Google Search and the live University of Calicut updates below to verify the latest facts "
+        "Use Google Search (if available) and the live University of Calicut updates below to verify the latest facts "
         "(prefer official domains: uoc.ac.in, results.uoc.ac.in, pareekshabhavan.uoc.ac.in, "
         "admission.uoc.ac.in, cdoe.uoc.ac.in, and trusted Kerala news). "
         "Reply in VERY SIMPLE, SHORT, natural Malayalam — strictly 1 to 2 short lines (max ~45 words). "
@@ -481,7 +483,10 @@ def _try_gemini_reply(text: str) -> Optional[str]:
         f"{live_block}"
     )
 
-    use_search_default = os.environ.get("GEMINI_SEARCH_GROUNDING", "true").strip().lower() != "false"
+    use_search_default = (
+        os.environ.get("GEMINI_SEARCH_GROUNDING", "true").strip().lower() != "false"
+        and _SEARCH_GROUNDING_AVAILABLE
+    )
     models = _get_gemini_models(api_key)
 
     # 1) Try preferred/discovered Flash models with Google Search grounding first, then without search tool
@@ -505,6 +510,9 @@ def _try_gemini_reply(text: str) -> Optional[str]:
                     except Exception:
                         emsg = ""
                     print(f"[INFO] Gemini {model} (search={use_search}) HTTP {resp.status_code}: {emsg}")
+                    if use_search and resp.status_code == 429:
+                        _SEARCH_GROUNDING_AVAILABLE = False
+                        break
                     continue
                 data = resp.json()
                 reply = (
