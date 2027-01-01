@@ -34,13 +34,22 @@ def is_youtube_configured() -> bool:
     )
 
 
+from urllib.parse import unquote
+
+def _clean_secret(name: str, unquote_val: bool = False) -> str:
+    val = os.environ[name].strip().strip('"').strip("'")
+    if unquote_val and "%" in val:
+        val = unquote(val)
+    return val.strip()
+
+
 def _get_access_token() -> str:
     resp = requests.post(
         TOKEN_URL,
         data={
-            "client_id": os.environ["YT_CLIENT_ID"].strip(),
-            "client_secret": os.environ["YT_CLIENT_SECRET"].strip(),
-            "refresh_token": os.environ["YT_REFRESH_TOKEN"].strip(),
+            "client_id": _clean_secret("YT_CLIENT_ID"),
+            "client_secret": _clean_secret("YT_CLIENT_SECRET"),
+            "refresh_token": _clean_secret("YT_REFRESH_TOKEN", unquote_val=True),
             "grant_type": "refresh_token",
         },
         timeout=20,
