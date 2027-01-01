@@ -127,9 +127,9 @@ def upload_video_to_youtube(
     if not video_path.exists():
         raise FileNotFoundError(f"Video not found: {video_path}")
 
-    privacy = (privacy_status or os.environ.get("YT_PRIVACY_STATUS", "private")).strip().lower()
+    privacy = (privacy_status or os.environ.get("YT_PRIVACY_STATUS", "public")).strip().lower()
     if privacy not in ("private", "unlisted", "public"):
-        privacy = "private"
+        privacy = "public"
 
     # Append clear AI disclosure to description
     ai_note = (

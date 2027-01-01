@@ -678,7 +678,7 @@ def _notify_yt_uploaded(yt_res: dict[str, str], label_date: str, mode: str) -> N
         f"• Custom Thumbnail: {'Uploaded ✅' if yt_res.get('thumbnail_uploaded') == 'true' else 'Check Studio'}\n"
         "• AI Disclosure: ON ✅\n"
         "• Format: Regular 16:9 Video (Short അല്ല)\n\n"
-        f"💰 Monetization ON → Public ആക്കാൻ:\n{yt_res['monetization_url']}\n\n"
+        f"💰 Monetization ON ആക്കാൻ:\n{yt_res['monetization_url']}\n\n"
         f"🎬 Video Link:\n{yt_res['watch_url']}"
     )
     try:

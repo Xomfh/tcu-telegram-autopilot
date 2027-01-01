@@ -264,8 +264,14 @@ def handle_instagram_dms(
                 time.sleep(1.5)
             else:
                 err = sp.get("error", {}).get("message", sp) if isinstance(sp, dict) else sp
+                err_low = str(err).lower()
+                if "(#10)" in err_low or "outside of allowed window" in err_low:
+                    replied.add(msg_id)
+                    state["ig_messages"].append(msg_id)
+                    print("[INFO] Skipped old IG DM outside Meta's 24h reply window.")
+                    continue
                 print(f"[WARN] IG DM reply failed ({sr.status_code}): {err}")
-                if "permission" in str(err).lower():
+                if "permission" in err_low:
                     return count
         except Exception as exc:
             print(f"[WARN] IG DM reply error: {type(exc).__name__}")
