@@ -332,7 +332,8 @@ def build_pack_files(mode: str, label_date: str, items: list[dict[str, str]]) ->
     # 2. notebooklm_prompt.txt — ALWAYS LONG-FORM EXPLAINER (NEVER SHORT!)
     prompt_text = (
         "SETTINGS (Gemini Notebook / NotebookLM Studio -> Video Overview):\n"
-        "- Format: Explainer (നീളമുള്ള Landscape വീഡിയോ മാത്രം — Short തിരഞ്ഞെടുക്കരുത്!)\n"
+        "- Format: Explainer (നീളമുള്ള 16:9 Landscape വീഡിയോ മാത്രം — Short തിരഞ്ഞെടുക്കരുത്! Target: ~5–6 മിനിറ്റ്)\n"
+        "- Visual Style: Whiteboard (നിങ്ങളുടെ ചാനൽ മോഡൽ പോലെ വെളുത്ത ക്യാൻവാസ് + നീല Chapter Slides + sketch icons)\n"
         "- Language: Malayalam (Output Language + Video Overview Language രണ്ടും Malayalam ആക്കുക)\n"
         "- Cinematic തിരഞ്ഞെടുക്കരുത് (അത് English-only ആണ്)\n"
         "- Review producer notes: ON (റണ്ടറിങ്ങിന് മുൻപ് തീയതികളും കോഴ്സുകളും ഒന്ന് പരിശോധിക്കുക)\n"
