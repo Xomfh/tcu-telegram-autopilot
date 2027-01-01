@@ -18,6 +18,12 @@ on:
         default: "false"
         type: choice
         options: ["false", "true"]
+      troll_now:
+        description: "Send today's 3 PM IST Malayalam Troll / Meme ideas to personal DM now"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
 
 permissions:
   contents: write
@@ -130,13 +136,25 @@ jobs:
             python youtube_news_pack.py --daily-auto
           fi
 
-      - name: Commit replied & YouTube pack state
+      - name: Send Daily 3:00 PM IST Troll Ideas to Personal DM
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -n "$(git status --porcelain state/replied.json state/yt_state.json 2>/dev/null)" ]; then
+          if [ "${{ github.event.inputs.troll_now }}" = "true" ]; then
+            python daily_troll_ideas.py --force
+          else
+            python daily_troll_ideas.py --auto
+          fi
+
+      - name: Commit replied, YouTube & troll state
+        run: |
+          if [ -n "$(git status --porcelain state/replied.json state/yt_state.json state/troll_state.json 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            git add state/replied.json state/yt_state.json 2>/dev/null || true
-            git commit -m "chore: update auto-reply and YouTube daily news state"
+            git add state/replied.json state/yt_state.json state/troll_state.json 2>/dev/null || true
+            git commit -m "chore: update auto-reply, YouTube and troll ideas state"
             git pull --rebase origin main
             git push
           fi
