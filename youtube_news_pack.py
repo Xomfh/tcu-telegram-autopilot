@@ -498,6 +498,39 @@ def send_pack_to_telegram_dm(pack_dir: Path, mode: str, label_date: str, total: 
         return False
 
 
+def _send_video_to_telegram_dm(mp4_path: Path, label_date: str, mode: str) -> bool:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id or not mp4_path.exists():
+        return False
+    size_mb = mp4_path.stat().st_size / (1024 * 1024)
+    if size_mb > 48:
+        print(f"[WARN] Video too large for Telegram Bot API ({size_mb:.1f} MB > 48 MB) — skipping DM video.")
+        return False
+    label = "9:00 AM Daily News" if mode == "daily" else "Latest Update"
+    caption = f"🎬 TCU 16:9 YouTube Video ({label} — {label_date}) | Short അല്ല"
+    try:
+        with mp4_path.open("rb") as vf:
+            r = requests.post(
+                f"https://api.telegram.org/bot{token}/sendVideo",
+                data={
+                    "chat_id": chat_id,
+                    "caption": caption,
+                    "supports_streaming": "true",
+                },
+                files={"video": (mp4_path.name, vf, "video/mp4")},
+                timeout=120,
+            )
+        if r.status_code == 200 and r.json().get("ok"):
+            print(f"[INFO] Sent 16:9 MP4 video ({size_mb:.2f} MB) to personal Telegram DM.")
+            return True
+        print(f"[WARN] Telegram sendVideo failed ({r.status_code}): {r.text[:200]}")
+        return False
+    except Exception as exc:
+        print(f"[WARN] Telegram sendVideo error: {type(exc).__name__}")
+        return False
+
+
 def _maybe_render_and_upload_youtube(
     pack_dir: Path,
     mode: str,
@@ -534,6 +567,9 @@ def _maybe_render_and_upload_youtube(
 
     if dry_run:
         return {"video_id": "DRY_RUN", "watch_url": "", "monetization_url": "", "privacy": "private"}
+
+    # Always send the playable 16:9 MP4 preview straight to the owner's Telegram DM (max 50MB Bot API limit)
+    _send_video_to_telegram_dm(mp4_path, label_date, mode)
 
     first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
     if is_daily:
