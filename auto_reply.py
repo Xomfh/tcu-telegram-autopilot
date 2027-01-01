@@ -27,16 +27,17 @@ GRAPH_VERSION = os.environ.get("INSTAGRAM_GRAPH_VERSION", "v21.0").strip() or "v
 
 def _load_state() -> dict[str, Any]:
     if not REPLIED_FILE.exists():
-        return {"ig_comments": [], "ig_messages": [], "tg_offset": 0}
+        return {"ig_comments": [], "ig_messages": [], "yt_comments": [], "tg_offset": 0}
     try:
         data = json.loads(REPLIED_FILE.read_text(encoding="utf-8"))
         return {
             "ig_comments": list(data.get("ig_comments", [])),
             "ig_messages": list(data.get("ig_messages", [])),
+            "yt_comments": list(data.get("yt_comments", [])),
             "tg_offset": int(data.get("tg_offset", 0)),
         }
     except Exception:
-        return {"ig_comments": [], "ig_messages": [], "tg_offset": 0}
+        return {"ig_comments": [], "ig_messages": [], "yt_comments": [], "tg_offset": 0}
 
 
 def _save_state(state: dict[str, Any]) -> None:
@@ -44,6 +45,7 @@ def _save_state(state: dict[str, Any]) -> None:
     clean = {
         "ig_comments": state["ig_comments"][-500:],
         "ig_messages": state["ig_messages"][-500:],
+        "yt_comments": state.get("yt_comments", [])[-500:],
         "tg_offset": int(state.get("tg_offset", 0)),
     }
     REPLIED_FILE.write_text(
@@ -358,6 +360,118 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
     return count
 
 
+YOUTUBE_CHANNEL_ID = "UCYChuvMXnfud0eDWH3Fdi7w"
+
+
+def handle_youtube_comments(state: dict[str, Any], max_replies: int = 15) -> int:
+    """Auto-reply to new YouTube channel comments using Gemini Search grounding.
+
+    Requires OAuth scope `https://www.googleapis.com/auth/youtube.force-ssl` on YT_REFRESH_TOKEN.
+    If the token only has `youtube.upload`, logs a clear INFO line and skips gracefully.
+    """
+    try:
+        from upload_youtube import _get_access_token, is_youtube_configured
+    except Exception:
+        return 0
+    if not is_youtube_configured():
+        return 0
+
+    try:
+        access_token = _get_access_token()
+    except Exception as exc:
+        print(f"[INFO] YouTube comment auto-reply skipped (OAuth error: {type(exc).__name__}).")
+        return 0
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+    try:
+        resp = requests.get(
+            "https://www.googleapis.com/youtube/v3/commentThreads",
+            params={
+                "part": "snippet,replies",
+                "allThreadsRelatedToChannelId": YOUTUBE_CHANNEL_ID,
+                "maxResults": 30,
+                "order": "time",
+                "textFormat": "plainText",
+            },
+            headers=headers,
+            timeout=20,
+        )
+    except Exception as exc:
+        print(f"[WARN] YouTube commentThreads fetch error: {type(exc).__name__}")
+        return 0
+
+    if resp.status_code == 403:
+        print(
+            "[INFO] YouTube comment auto-reply skipped — add scope "
+            "'https://www.googleapis.com/auth/youtube.force-ssl' to YT_REFRESH_TOKEN to enable it."
+        )
+        return 0
+    if resp.status_code != 200:
+        print(f"[WARN] YouTube commentThreads returned HTTP {resp.status_code}: {resp.text[:200]}")
+        return 0
+
+    replied_set = set(state.setdefault("yt_comments", []))
+    count = 0
+    for thread in resp.json().get("items", []):
+        if count >= max_replies:
+            break
+        top = thread.get("snippet", {}).get("topLevelComment", {})
+        cid = str(top.get("id", "")).strip()
+        tsnip = top.get("snippet", {})
+        author_cid = tsnip.get("authorChannelId", {}).get("value", "")
+        text = (tsnip.get("textDisplay") or tsnip.get("textOriginal") or "").strip()
+
+        if not cid or cid in replied_set or author_cid == YOUTUBE_CHANNEL_ID:
+            continue
+        # Skip if our own channel already replied inside this thread
+        existing_replies = thread.get("replies", {}).get("comments", [])
+        if any(
+            rep.get("snippet", {}).get("authorChannelId", {}).get("value") == YOUTUBE_CHANNEL_ID
+            for rep in existing_replies
+        ):
+            replied_set.add(cid)
+            state["yt_comments"].append(cid)
+            continue
+        if not looks_like_question(text):
+            continue
+
+        reply = generate_reply(text, force=False)
+        if not reply:
+            continue
+
+        try:
+            pr = requests.post(
+                "https://www.googleapis.com/youtube/v3/comments",
+                params={"part": "snippet"},
+                headers={**headers, "Content-Type": "application/json"},
+                json={
+                    "snippet": {
+                        "parentId": cid,
+                        "textOriginal": reply[:900],
+                    }
+                },
+                timeout=20,
+            )
+            if pr.status_code in (200, 201):
+                replied_set.add(cid)
+                state["yt_comments"].append(cid)
+                count += 1
+                print(f"[INFO] Replied to YouTube comment ({count}/{max_replies})")
+                time.sleep(0.8)
+            elif pr.status_code == 403:
+                print(
+                    "[INFO] YouTube comment reply needs scope "
+                    "'https://www.googleapis.com/auth/youtube.force-ssl' — stopping YT replies."
+                )
+                break
+            else:
+                print(f"[WARN] YouTube comment reply HTTP {pr.status_code}: {pr.text[:160]}")
+        except Exception as exc:
+            print(f"[WARN] YouTube comment reply error: {type(exc).__name__}")
+
+    return count
+
+
 def main() -> int:
     state = _load_state()
     ig_token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
@@ -381,6 +495,10 @@ def main() -> int:
         total += t_cnt
     else:
         print("[INFO] TELEGRAM_BOT_TOKEN not set — skipping Telegram auto-reply.")
+
+    y_cnt = handle_youtube_comments(state)
+    print(f"[SUMMARY] YouTube comment replies: {y_cnt}")
+    total += y_cnt
 
     _save_state(state)
     print(f"[SUMMARY] Total auto-replies sent: {total}")

@@ -413,14 +413,14 @@ def _load_live_cu_context(max_items: int = 30) -> str:
 
 
 def _try_gemini_reply(text: str) -> Optional[str]:
-    """Primary free Gemini AI reply (gemini-2.5-flash) grounded on live UoC website updates."""
+    """Primary free Gemini AI reply (gemini-2.5-flash) with Google Search grounding + live UoC updates."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
 
     live_updates = _load_live_cu_context()
     live_block = (
-        "\n\nLatest live University of Calicut updates (use ONLY these exact facts/dates/links when relevant):\n"
+        "\n\nLatest live University of Calicut portal updates:\n"
         f"{live_updates}"
         if live_updates
         else ""
@@ -428,11 +428,13 @@ def _try_gemini_reply(text: str) -> Optional[str]:
 
     system_prompt = (
         "You are the friendly Malayalam student support assistant for 'Troll Calicut University (TCU)'. "
-        "Reply in VERY SIMPLE, SHORT, natural Malayalam — strictly 1 to 2 short lines (max ~40 words). "
-        "Use plain words students understand instantly. No long explanations, no bullet dumps. "
-        "Answer using the live Calicut University updates below if they match the question (include the exact link if helpful). "
-        "NEVER guess or invent exam dates, deadlines, fees, or results not listed below; "
-        "if not found in the list, simply share the relevant official portal link: "
+        "Use Google Search and the live University of Calicut updates below to verify the latest facts "
+        "(prefer official domains: uoc.ac.in, results.uoc.ac.in, pareekshabhavan.uoc.ac.in, "
+        "admission.uoc.ac.in, cdoe.uoc.ac.in, and trusted Kerala news). "
+        "Reply in VERY SIMPLE, SHORT, natural Malayalam — strictly 1 to 2 short lines (max ~45 words). "
+        "Include the exact official link if helpful. No long explanations, no bullet dumps. "
+        "NEVER guess or invent exam dates, deadlines, fees, or results you could not verify; "
+        "if unsure, share the relevant official portal link: "
         f"Results ({RESULTS_URL}), Notifications ({PB_NOTIF_URL}), Time Tables ({PB_TT_URL}), "
         f"Registration ({REG_URL}), Admission ({ADMISSION_URL}), CDOE ({CDOE_URL}). "
         f"YouTube channel: {YOUTUBE_CHANNEL_URL}. "
@@ -442,26 +444,41 @@ def _try_gemini_reply(text: str) -> Optional[str]:
         f"{live_block}"
     )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    payload = {
-        "system_instruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
-        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 160},
-    }
-    try:
-        resp = requests.post(url, json=payload, timeout=15)
-        if resp.status_code != 200:
+
+    # 1) Try with Google Search grounding enabled first; 2) fall back without tool if quota/tier rejects it
+    use_search_default = os.environ.get("GEMINI_SEARCH_GROUNDING", "true").strip().lower() != "false"
+    attempts = [True, False] if use_search_default else [False]
+    for use_search in attempts:
+        payload: dict = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 200},
+        }
+        if use_search:
+            payload["tools"] = [{"google_search": {}}]
+        try:
+            resp = requests.post(url, json=payload, timeout=20)
+            if resp.status_code != 200:
+                if use_search:
+                    print(f"[INFO] Gemini Google Search grounding returned HTTP {resp.status_code}; falling back to portal-grounded reply.")
+                    continue
+                return None
+            data = resp.json()
+            reply = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if reply:
+                return reply[:700]
+        except Exception as exc:
+            if use_search:
+                print(f"[INFO] Gemini Search grounding error ({type(exc).__name__}); falling back.")
+                continue
             return None
-        data = resp.json()
-        reply = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
-        )
-        return reply[:700] if reply else None
-    except Exception:
-        return None
+    return None
 
 
 def looks_like_question(text: str) -> bool:
