@@ -179,6 +179,7 @@ DEFAULT_FALLBACK = (
 )
 
 _YT_CACHE: Optional[list[dict[str, str]]] = None
+_CU_UPDATES_CACHE: Optional[str] = None
 
 _ML_TO_EN_HINTS: list[tuple[str, str]] = [
     ("ഒന്നാം", "1st first"),
@@ -386,28 +387,65 @@ def _append_youtube_suggestion(base_reply: str, query_text: str, is_study_or_tha
     return base_reply[:980]
 
 
+def _load_live_cu_context(max_items: int = 30) -> str:
+    """Fetch latest official University of Calicut updates once per run for grounded Gemini replies."""
+    global _CU_UPDATES_CACHE
+    if _CU_UPDATES_CACHE is not None:
+        return _CU_UPDATES_CACHE
+
+    lines: list[str] = []
+    try:
+        from fetch_cu_updates import fetch_all_updates
+
+        items = fetch_all_updates()
+        for it in items[:max_items]:
+            dt = (it.published_date or "").strip()
+            cat = (it.category or "update").strip()
+            title = (it.title or "").strip()[:140]
+            url = (it.url or "").strip()
+            if title:
+                lines.append(f"- [{cat}{(' | ' + dt) if dt else ''}] {title} ({url})")
+    except Exception:
+        lines = []
+
+    _CU_UPDATES_CACHE = "\n".join(lines)
+    return _CU_UPDATES_CACHE
+
+
 def _try_gemini_reply(text: str) -> Optional[str]:
-    """Optional free Gemini API reply if GEMINI_API_KEY secret is set."""
+    """Primary free Gemini AI reply (gemini-2.5-flash) grounded on live UoC website updates."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
 
+    live_updates = _load_live_cu_context()
+    live_block = (
+        "\n\nLatest live University of Calicut updates (use ONLY these exact facts/dates/links when relevant):\n"
+        f"{live_updates}"
+        if live_updates
+        else ""
+    )
+
     system_prompt = (
         "You are the friendly Malayalam student support assistant for 'Troll Calicut University (TCU)'. "
-        "Reply briefly (2-4 lines max) in natural Malayalam. "
-        "NEVER invent exam dates, deadlines, or results that are not certain; instead point students to the "
-        f"official portals: Results ({RESULTS_URL}), Notifications ({PB_NOTIF_URL}), Time Tables ({PB_TT_URL}), "
+        "Reply in VERY SIMPLE, SHORT, natural Malayalam — strictly 1 to 2 short lines (max ~40 words). "
+        "Use plain words students understand instantly. No long explanations, no bullet dumps. "
+        "Answer using the live Calicut University updates below if they match the question (include the exact link if helpful). "
+        "NEVER guess or invent exam dates, deadlines, fees, or results not listed below; "
+        "if not found in the list, simply share the relevant official portal link: "
+        f"Results ({RESULTS_URL}), Notifications ({PB_NOTIF_URL}), Time Tables ({PB_TT_URL}), "
         f"Registration ({REG_URL}), Admission ({ADMISSION_URL}), CDOE ({CDOE_URL}). "
         f"YouTube channel: {YOUTUBE_CHANNEL_URL}. "
-        f"Telegram channels: UG ({UG_TG}), PG/Entrance ({PG_TG}). "
-        f"If the student asks for study materials, notes, previous question papers, or WhatsApp groups, always share: "
+        f"Telegram: UG ({UG_TG}), PG/Entrance ({PG_TG}). "
+        f"If the student asks for study materials, notes, question papers, syllabus, or WhatsApp groups, reply EXACTLY with: "
         f"'{STUDY_GROUP_MSG}'."
+        f"{live_block}"
     )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 220},
+        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 160},
     }
     try:
         resp = requests.post(url, json=payload, timeout=15)
@@ -421,7 +459,7 @@ def _try_gemini_reply(text: str) -> Optional[str]:
             .get("text", "")
             .strip()
         )
-        return reply[:900] if reply else None
+        return reply[:700] if reply else None
     except Exception:
         return None
 
@@ -444,22 +482,47 @@ def looks_like_question(text: str) -> bool:
 
 
 def generate_reply(text: str, force: bool = False) -> Optional[str]:
-    """Generate a Malayalam reply. If force=False, returns None when message is not a question/intent."""
+    """Generate a simple Malayalam reply using Gemini AI (live UoC grounded) first, with FAQ rule fallbacks."""
     cleaned = (text or "").strip()
     if not cleaned:
         return None
 
+    # 1) Keep exact mandatory study-material / WhatsApp Linktree reply instant.
+    if _RULES[0][0].search(cleaned):
+        return _append_youtube_suggestion(STUDY_GROUP_MSG, cleaned, is_study_or_thanks=True)
+
+    words = cleaned.split()
+    has_q = "?" in cleaned or bool(_QUESTION_HINT_RE.search(cleaned))
+
+    # 2) Pure short thanks (no question) -> instant brief reply without wasting API calls.
+    if len(words) <= 4 and not has_q and _RULES[-1][0].search(cleaned):
+        return _append_youtube_suggestion(_RULES[-1][1], cleaned, is_study_or_thanks=True)
+
+    # 3) Pure short greeting (e.g. "hi", "/start") -> instant short greeting.
+    if len(words) <= 3 and "?" not in cleaned and _RULES[-2][0].search(cleaned):
+        return _append_youtube_suggestion(_RULES[-2][1], cleaned, is_study_or_thanks=True)
+
+    # Match fallback FAQ rule if available.
+    rule_match: Optional[tuple[int, str]] = None
     for idx, (pattern, reply) in enumerate(_RULES):
         if pattern.search(cleaned):
-            # idx 0 = study/WhatsApp group link, idx 1 = explicit YouTube link, last = thanks
-            is_short_static = reply == STUDY_GROUP_MSG or idx == len(_RULES) - 1
-            return _append_youtube_suggestion(reply, cleaned, is_study_or_thanks=is_short_static)
+            rule_match = (idx, reply)
+            break
 
-    if not force and not _QUESTION_HINT_RE.search(cleaned):
+    # Skip random non-question chatter in public comment sections / groups.
+    if not force and rule_match is None and not has_q:
         return None
 
+    # 4) PRIMARY: Gemini AI (gemini-2.5-flash) grounded on live Calicut University updates, 1-2 simple lines.
     ai_reply = _try_gemini_reply(cleaned)
     if ai_reply:
-        return _append_youtube_suggestion(ai_reply, cleaned, is_study_or_thanks=False)
+        is_static = STUDY_GROUP_LINK in ai_reply
+        return _append_youtube_suggestion(ai_reply, cleaned, is_study_or_thanks=is_static)
+
+    # 5) FALLBACK: Static FAQ rule or default portal message.
+    if rule_match is not None:
+        idx, reply = rule_match
+        is_short_static = reply == STUDY_GROUP_MSG or idx == len(_RULES) - 1
+        return _append_youtube_suggestion(reply, cleaned, is_study_or_thanks=is_short_static)
 
     return _append_youtube_suggestion(DEFAULT_FALLBACK, cleaned, is_study_or_thanks=False)
