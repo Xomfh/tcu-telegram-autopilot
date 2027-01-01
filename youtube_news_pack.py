@@ -539,38 +539,70 @@ def _maybe_render_and_upload_youtube(
     items: list[dict[str, str]],
     dry_run: bool = False,
 ) -> Optional[dict[str, str]]:
-    try:
-        from make_yt_video import build_yt_video
-        from upload_youtube import is_youtube_configured, upload_video_to_youtube
-    except Exception as exc:
-        print(f"[WARN] YouTube video modules unavailable: {type(exc).__name__}")
-        return None
-
-    if not is_youtube_configured():
-        print("[INFO] YouTube API secrets not set — skipping automatic video upload.")
-        return None
-
     is_daily = mode == "daily"
     thumb_path = pack_dir / "thumbnail_1280x720.png"
     mp4_path = pack_dir / "news_video_16x9.mp4"
+    source_md = pack_dir / "notebooklm_source.md"
+    prompt_file = pack_dir / "notebooklm_prompt.txt"
+
+    # 1. Try real Google NotebookLM (Gemini Notebook) Whiteboard Explainer first if configured
+    rendered_ok = False
     try:
-        build_yt_video(
-            items=items,
-            label_date=label_date,
-            mode=mode,
-            output_mp4=mp4_path,
-            thumbnail_path=thumb_path if thumb_path.exists() else None,
-        )
-        print(f"[INFO] Rendered 16:9 YouTube MP4: {mp4_path.name} ({mp4_path.stat().st_size // 1024} KB)")
+        from notebooklm_video import generate_notebooklm_video, is_notebooklm_configured
+
+        if is_notebooklm_configured() and source_md.exists():
+            raw_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else ""
+            if "COPY-PASTE STEERING PROMPT:" in raw_prompt:
+                steering_prompt = raw_prompt.split("COPY-PASTE STEERING PROMPT:", 1)[1].strip()
+            else:
+                steering_prompt = raw_prompt.strip()
+            nb_title = f"TCU Daily News {label_date}" if is_daily else f"TCU Update {label_date}"
+            rendered_ok = generate_notebooklm_video(
+                title=nb_title,
+                source_md=source_md,
+                prompt_text=steering_prompt,
+                output_mp4=mp4_path,
+                language="ml",
+                style="whiteboard",
+                video_format="explainer",
+            )
     except Exception as exc:
-        print(f"[WARN] 16:9 YouTube video render failed ({type(exc).__name__}: {exc})")
-        return None
+        print(f"[WARN] NotebookLM auto-video skipped ({type(exc).__name__}: {exc})")
+
+    # 2. Fallback to local 16:9 Malayalam news video renderer if NotebookLM isn't configured or failed
+    if not rendered_ok:
+        try:
+            from make_yt_video import build_yt_video
+
+            build_yt_video(
+                items=items,
+                label_date=label_date,
+                mode=mode,
+                output_mp4=mp4_path,
+                thumbnail_path=thumb_path if thumb_path.exists() else None,
+            )
+            print(f"[INFO] Rendered 16:9 fallback MP4: {mp4_path.name} ({mp4_path.stat().st_size // 1024} KB)")
+            rendered_ok = True
+        except Exception as exc:
+            print(f"[WARN] 16:9 fallback video render failed ({type(exc).__name__}: {exc})")
+            return None
 
     if dry_run:
         return {"video_id": "DRY_RUN", "watch_url": "", "monetization_url": "", "privacy": "private"}
 
-    # Always send the playable 16:9 MP4 preview straight to the owner's Telegram DM (max 50MB Bot API limit)
+    # 3. Always send the playable 16:9 MP4 straight to the owner's Telegram DM (max 50MB Bot API limit)
     _send_video_to_telegram_dm(mp4_path, label_date, mode)
+
+    # 4. Upload to YouTube only when YT_* secrets are configured
+    try:
+        from upload_youtube import is_youtube_configured, upload_video_to_youtube
+    except Exception as exc:
+        print(f"[WARN] YouTube upload module unavailable: {type(exc).__name__}")
+        return None
+
+    if not is_youtube_configured():
+        print("[INFO] YouTube API secrets not set — skipping automatic YouTube upload.")
+        return None
 
     first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
     if is_daily:
