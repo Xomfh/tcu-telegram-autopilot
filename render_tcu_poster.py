@@ -126,6 +126,24 @@ def _shorten_title(title: str, max_len: int) -> str:
 def _base_shell(inner_html: str, extra_css: str) -> str:
     gate_uri = (ASSETS / "cu_gate.png").as_uri()
     logo_uri = (ASSETS / "tcu_logo_clean.png").as_uri()
+    qr_code_path = ASSETS / "tcu_qr_code.png"
+    qr_cta_path = ASSETS / "tcu_qr_cta.png"
+    if qr_code_path.exists() and qr_cta_path.exists():
+        qr_html = (
+            '<div class="qr-card">'
+            f'<div class="qr-box"><img src="{qr_code_path.as_uri()}" alt="TCU QR"></div>'
+            '<div class="qr-sep"></div>'
+            f'<img class="qr-cta" src="{qr_cta_path.as_uri()}" alt="Scan QR to join TCU">'
+            '</div>'
+        )
+    elif qr_code_path.exists():
+        qr_html = (
+            '<div class="qr-card">'
+            f'<div class="qr-box"><img src="{qr_code_path.as_uri()}" alt="TCU QR"></div>'
+            '</div>'
+        )
+    else:
+        qr_html = ""
     return f"""<!DOCTYPE html>
 <html lang="ml">
 <head>
@@ -207,6 +225,48 @@ def _base_shell(inner_html: str, extra_css: str) -> str:
     background: linear-gradient(180deg, #FFFFFF 0%, rgba(255,255,255,0.88) 38%, rgba(255,255,255,0) 100%);
     z-index: 2;
   }}
+  .qr-card {{
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #FFFFFF;
+    border-radius: 18px;
+    padding: 8px 12px 8px 10px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
+    border: 3px solid #DC1F26;
+    z-index: 12;
+  }}
+  .qr-box {{
+    position: relative;
+    width: 162px;
+    height: 162px;
+    flex-shrink: 0;
+    background: #FFFFFF;
+    padding: 4px;
+    border-radius: 10px;
+  }}
+  .qr-box img {{
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }}
+  .qr-sep {{
+    width: 2px;
+    height: 124px;
+    background: #CBD5E1;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }}
+  .qr-cta {{
+    display: block;
+    width: 318px;
+    height: auto;
+    flex-shrink: 0;
+  }}
   {extra_css}
 </style>
 </head>
@@ -224,6 +284,7 @@ def _base_shell(inner_html: str, extra_css: str) -> str:
       <img class="gate-img" src="{gate_uri}" alt="University of Calicut Gate">
       <div class="gate-sky-fade"></div>
     </div>
+    {qr_html}
   </div>
 </body>
 </html>
