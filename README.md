@@ -22,9 +22,9 @@ Runs every 15 minutes right after the update check (even when there are no new C
   - `instagram_manage_messages` + `pages_messaging` (for IG DMs)
   - Telegram auto-replies work immediately with the existing `TELEGRAM_BOT_TOKEN`.
 
-## YouTube + NotebookLM Daily 9:00 AM News & Update Packs (`youtube_news_pack.py`)
-- **Daily 9:00 AM IST Bulletin:** Collects all **previous day's (IST)** Calicut University news across major Kerala outlets (Manorama, Mathrubhumi, Asianet News, MediaOne, News18, DoolNews, Kerala Kaumudi, TOI, etc.) + official UoC portals into **one single long-form Explainer pack** (skips if nothing appeared yesterday).
-- **Same-day Updates:** Packages new official updates into **long-form landscape Explainer video packs** (never Shorts) and sends `notebooklm_source.md`, `notebooklm_prompt.txt`, and `youtube_pack.md` directly to your personal Telegram DM (`TELEGRAM_CHAT_ID`).
-- **Monetization & Thumbnails:** Enable Monetization (and Mid-roll ads for 8:00+ min videos) inside YouTube Studio after uploading. Share your preferred 16:9 thumbnail reference models to add automated `1280×720` PNG thumbnail generation.
-
-
+## YouTube + NotebookLM Daily 9:00 AM News & Update Videos
+- **Daily 9:00 AM IST Bulletin (`youtube_news_pack.py`):** Collects all **previous day's (IST)** Calicut University news across major Kerala outlets (Manorama, Mathrubhumi, Asianet News, MediaOne, News18, DoolNews, Kerala Kaumudi, TOI, etc.) + official UoC portals into **one single long-form 16:9 Explainer** (skips if nothing appeared yesterday).
+- **Same-day Updates:** Packages new official updates into **long-form 16:9 videos** (never Shorts) and sends the **playable MP4 (`sendVideo`) + `1280×720` PNG thumbnail (`render_yt_thumbnail.py`) + `notebooklm_source.md`, `notebooklm_prompt.txt`, and `youtube_pack.md`** straight to your personal Telegram DM (`TELEGRAM_CHAT_ID`).
+- **Real Google NotebookLM Whiteboard Videos (`notebooklm_video.py`):** Powered by [`teng-lin/notebooklm-py`](https://github.com/teng-lin/notebooklm-py) (`--format explainer --style whiteboard --language ml --wait`). Set the **`NOTEBOOKLM_AUTH_JSON`** GitHub Secret (from `notebooklm login` or `notebooklm login --browser-cookies chrome` on your own PC — dedicated Google account recommended; never share cookies in chat!).
+- **Automatic Fallback Video (`make_yt_video.py`):** If `NOTEBOOKLM_AUTH_JSON` is not set or expires, automatically renders a `1280×720` MP4 using warm female Malayalam voice (`ml-IN-SobhanaNeural`) + phonetic normalizer — or **Gemini 2.5 Flash TTS (`Aoede`)** if **`GEMINI_API_KEY`** is added.
+- **Optional YouTube Auto-Upload (`upload_youtube.py`):** Add `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, and `YT_REFRESH_TOKEN` (the short `1//...` refresh token, not a URL/access token) to upload automatically with custom thumbnail + AI disclosure (`containsSyntheticMedia: true`). Default privacy is `private` so you can turn on **Monetization** in YouTube Studio before publishing (YouTube API does not expose monetization toggles for standard channels).

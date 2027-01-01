@@ -87,8 +87,11 @@ def generate_notebooklm_video(
     time.sleep(8)
 
     # 3. Generate Malayalam Whiteboard Explainer Video Overview
+    prompt_file = output_mp4.parent / "_notebooklm_prompt_body.txt"
+    prompt_file.write_text(prompt_text, encoding="utf-8")
     gen_cmd = [
-        "notebooklm", "generate", "video", prompt_text,
+        "notebooklm", "generate", "video",
+        "--prompt-file", str(prompt_file),
         "--format", video_format,
         "--style", style,
         "--language", language,
@@ -100,6 +103,7 @@ def generate_notebooklm_video(
 
     print(f"[INFO] Generating NotebookLM video ({video_format}, style={style}, lang={language})...")
     gr = _run(gen_cmd, env=env, timeout=wait_timeout + 90)
+    prompt_file.unlink(missing_ok=True)
     if gr.returncode != 0:
         err = (gr.stderr or gr.stdout or "").strip()[:300]
         print(f"[WARN] NotebookLM video generate failed ({gr.returncode}): {err}")
