@@ -70,6 +70,7 @@ def _start_resumable_upload(
     privacy_status: str,
     file_size: int,
     include_synthetic_flag: bool = True,
+    include_location: bool = True,
 ) -> requests.Response:
     status_obj: dict[str, object] = {
         "privacyStatus": privacy_status,
@@ -78,7 +79,7 @@ def _start_resumable_upload(
     if include_synthetic_flag:
         status_obj["containsSyntheticMedia"] = True
 
-    metadata = {
+    metadata: dict[str, object] = {
         "snippet": {
             "title": title[:99],
             "description": description[:4900],
@@ -89,9 +90,20 @@ def _start_resumable_upload(
         },
         "status": status_obj,
     }
+    parts = "snippet,status"
+    if include_location:
+        metadata["recordingDetails"] = {
+            "locationDescription": "University of Calicut, Thenhipalam, Kerala",
+            "location": {
+                "latitude": 11.1340,
+                "longitude": 75.8952,
+            },
+        }
+        parts = "snippet,status,recordingDetails"
+
     return requests.post(
         UPLOAD_URL,
-        params={"uploadType": "resumable", "part": "snippet,status"},
+        params={"uploadType": "resumable", "part": parts},
         headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json; charset=UTF-8",
@@ -132,12 +144,16 @@ def upload_video_to_youtube(
     file_size = video_path.stat().st_size
 
     init_resp = _start_resumable_upload(
-        access_token, title, description, tags, privacy, file_size, include_synthetic_flag=True
+        access_token, title, description, tags, privacy, file_size,
+        include_synthetic_flag=True, include_location=True,
     )
-    # Fallback cleanly if API rejects containsSyntheticMedia field on older endpoint schemas
-    if init_resp.status_code == 400 and "synthetic" in init_resp.text.lower():
+    # Fallback cleanly if API rejects optional newer fields
+    if init_resp.status_code == 400 and ("synthetic" in init_resp.text.lower() or "recording" in init_resp.text.lower() or "location" in init_resp.text.lower()):
+        use_syn = "synthetic" not in init_resp.text.lower()
+        use_loc = "recording" not in init_resp.text.lower() and "location" not in init_resp.text.lower()
         init_resp = _start_resumable_upload(
-            access_token, title, description, tags, privacy, file_size, include_synthetic_flag=False
+            access_token, title, description, tags, privacy, file_size,
+            include_synthetic_flag=use_syn, include_location=use_loc,
         )
 
     if init_resp.status_code not in (200, 201):
