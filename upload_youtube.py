@@ -47,8 +47,9 @@ def _get_access_token() -> str:
     )
     data = resp.json()
     if resp.status_code != 200 or not data.get("access_token"):
-        err = data.get("error_description") or data.get("error") or resp.status_code
-        raise RuntimeError(f"YouTube OAuth token refresh failed: {err}")
+        code = data.get("error") or resp.status_code
+        desc = data.get("error_description") or ""
+        raise RuntimeError(f"YouTube OAuth token refresh failed ({code}): {desc}".strip())
     return str(data["access_token"])
 
 

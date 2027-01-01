@@ -12,18 +12,90 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Iterable
 
 import edge_tts
 import imageio_ffmpeg
+import requests
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
 BG_PATH = ROOT / "assets" / "yt_daily_bg.jpg"
-DEFAULT_VOICE = "ml-IN-MidhunNeural"  # Male friendly Malayalam; or ml-IN-SobhanaNeural (Female)
+DEFAULT_VOICE = "ml-IN-SobhanaNeural"  # Warm female Malayalam neural voice (edge-tts)
 STUDY_GROUP_LINK = "https://linktr.ee/troll_calicut_university"
+
+_ML_MONTHS = {
+    "01": "ജനുവരി", "02": "ഫെബ്രുവരി", "03": "മാർച്ച്", "04": "ഏപ്രിൽ",
+    "05": "മേയ്", "06": "ജൂൺ", "07": "ജൂലൈ", "08": "ഓഗസ്റ്റ്",
+    "09": "സെപ്റ്റംബർ", "10": "ഒക്ടോബർ", "11": "നവംബർ", "12": "ഡിസംബർ",
+}
+
+_TTS_REPLACEMENTS: list[tuple[str, str]] = [
+    (r"\bresults\.uoc\.ac\.in\b", "റിസൾട്ട്സ് ഡോട്ട് യു ഓ സി ഡോട്ട് എ സി ഡോട്ട് ഇൻ"),
+    (r"\bpareekshabhavan\.uoc\.ac\.in\b", "പരീക്ഷാഭവൻ പോർട്ടൽ"),
+    (r"\buoc\.ac\.in\b", "യു ഓ സി ഡോട്ട് എ സി ഡോട്ട് ഇൻ"),
+    (r"\bCU Results Portal\b", "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി റിസൾട്ട്സ് പോർട്ടൽ"),
+    (r"\bUniversity of Calicut\b", "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"),
+    (r"\bUoC\b", "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"),
+    (r"\bTCU\b", "ട്രോൾ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"),
+    (r"\bCBCSS[\s-]*UG\b", "സി ബി സി എസ് എസ്, യു ജി"),
+    (r"\bCBCSS[\s-]*PG\b", "സി ബി സി എസ് എസ്, പി ജി"),
+    (r"\bCBCSS\b", "സി ബി സി എസ് എസ്"),
+    (r"\bFYUGP\b", "എഫ് വൈ യു ജി പി"),
+    (r"\bCDOE\s*\(\s*SDE\s*\)", "വിദൂരവിദ്യാഭ്യാസ വിഭാഗം"),
+    (r"\bCDOE\b", "വിദൂരവിദ്യാഭ്യാസ വിഭാഗം"),
+    (r"\bSDE\b", "വിദൂരവിദ്യാഭ്യാസ വിഭാഗം"),
+    (r"\bPGCAP\b", "പി ജി ക്യാപ്"),
+    (r"\bUGCAP\b", "യു ജി ക്യാപ്"),
+    (r"\bPh\.?D\.?\b", "പി എച്ച് ഡി"),
+    (r"\bB\.?Ed\.?\b", "ബി എഡ്"),
+    (r"\bLL\.?B\.?\b", "എൽ എൽ ബി"),
+    (r"\bM\.?Sc\.?\b", "എം എസ് സി"),
+    (r"\bB\.?Sc\.?\b", "ബി എസ് സി"),
+    (r"\bM\.?Com\.?\b", "എം കോം"),
+    (r"\bB\.?Com\.?\b", "ബി കോം"),
+    (r"\bB\.?Des\.?\b", "ബി ഡെസ്"),
+    (r"\bBTFP\b", "ബി ടി എഫ് പി"),
+    (r"\bBSW\b", "ബി എസ് ഡബ്ല്യു"),
+    (r"\bBVC\b", "ബി വി സി"),
+    (r"\bAFU\b", "എ എഫ് യു"),
+    (r"\bBA\b", "ബി എ"),
+    (r"\bMA\b", "എം എ"),
+    (r"\bUG\b", "യു ജി"),
+    (r"\bPG\b", "പി ജി"),
+    (r"\bPDF\b", "പി ഡി എഫ്"),
+    (r"\bAI\b", "എ ഐ"),
+    (r"\bFifth semester\b", "അഞ്ചാം സെമസ്റ്റർ"),
+    (r"\bFourth semester\b", "നാലാം സെമസ്റ്റർ"),
+    (r"\bThird semester\b", "മൂന്നാം സെമസ്റ്റർ"),
+    (r"\bSecond semester\b", "രണ്ടാം സെമസ്റ്റർ"),
+    (r"\bFirst semester\b", "ഒന്നാം സെമസ്റ്റർ"),
+    (r"\bSixth semester\b", "ആറാം സെമസ്റ്റർ"),
+    (r"\bNovember 2026\b", "നവംബർ 2026"),
+    (r"\bDecember 2026\b", "ഡിസംബർ 2026"),
+    (r"\bJanuary 2027\b", "ജനുവരി 2027"),
+]
+
+
+def _prepare_tts_text(raw: str) -> str:
+    """Normalize dates, acronyms, URLs & punctuation for natural Malayalam TTS speech."""
+    txt = (raw or "").strip()
+    # Convert ISO dates like 2026-12-31 -> 2026 ഡിസംബർ 31
+    txt = re.sub(
+        r"\b(20\d{2})-(0[1-9]|1[0-2])-(\d{2})\b",
+        lambda m: f"{m.group(1)} {_ML_MONTHS.get(m.group(2), m.group(2))} {int(m.group(3))}",
+        txt,
+    )
+    for pat, rep in _TTS_REPLACEMENTS:
+        txt = re.sub(pat, rep, txt, flags=re.IGNORECASE)
+    txt = txt.replace("/", ", ").replace("•", ". ").replace("|", ", ")
+    txt = re.sub(r"\s*[-–—]\s*", ", ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
 
 
 def _bg_uri() -> str:
@@ -161,8 +233,70 @@ def _build_slide_html(
 </html>"""
 
 
+def _try_gemini_tts_to_mp3(text: str, out_mp3: Path, ffmpeg: str) -> bool:
+    """Optional expressive bilingual Malayalam+English female voice via Gemini 2.5 Flash TTS."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return False
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": (
+                            "Read the following Malayalam and English news bulletin naturally, warmly, "
+                            "and clearly like a friendly Kerala TV news anchor:\n\n" + text
+                        )
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": "Aoede"}
+                }
+            },
+        },
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=60)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        part = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("inlineData", {})
+        )
+        b64_audio = part.get("data", "")
+        if not b64_audio:
+            return False
+        pcm_path = out_mp3.with_suffix(".pcm")
+        pcm_path.write_bytes(base64.b64decode(b64_audio))
+        subprocess.run(
+            [
+                ffmpeg, "-y",
+                "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(pcm_path),
+                "-c:a", "libmp3lame", "-b:a", "128k",
+                str(out_mp3),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pcm_path.unlink(missing_ok=True)
+        return out_mp3.exists() and out_mp3.stat().st_size > 1000
+    except Exception:
+        return False
+
+
 async def _tts_to_mp3(text: str, out_mp3: Path, voice: str = DEFAULT_VOICE) -> None:
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate="-2%")
+    clean_text = _prepare_tts_text(text)
+    communicate = edge_tts.Communicate(text=clean_text, voice=voice, rate="-4%")
     await communicate.save(str(out_mp3))
 
 
@@ -289,7 +423,9 @@ def build_yt_video(
     clip_paths: list[Path] = []
     for idx, (_badge, _title, _body, _src, nar, _is_outro) in enumerate(slides):
         mp3 = work_dir / f"nar_{idx:02d}.mp3"
-        asyncio.run(_tts_to_mp3(nar, mp3, voice=voice))
+        clean_nar = _prepare_tts_text(nar)
+        if not _try_gemini_tts_to_mp3(clean_nar, mp3, ffmpeg):
+            asyncio.run(_tts_to_mp3(nar, mp3, voice=voice))
         dur = max(3.5, _media_duration(ffmpeg, mp3) + 0.6)
         clip = work_dir / f"clip_{idx:02d}.mp4"
         cmd = [
