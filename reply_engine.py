@@ -412,8 +412,45 @@ def _load_live_cu_context(max_items: int = 30) -> str:
     return _CU_UPDATES_CACHE
 
 
+_GEMINI_MODELS_CACHE: Optional[list[str]] = None
+
+
+def _get_gemini_models(api_key: str) -> list[str]:
+    """Return preferred Gemini Flash model IDs, falling back to live /v1beta/models discovery."""
+    global _GEMINI_MODELS_CACHE
+    if _GEMINI_MODELS_CACHE is not None:
+        return _GEMINI_MODELS_CACHE
+
+    preferred = [
+        m.strip()
+        for m in os.environ.get("GEMINI_MODELS", "gemini-2.5-flash,gemini-3-flash-preview,gemini-2.5-flash-lite").split(",")
+        if m.strip()
+    ]
+    discovered: list[str] = []
+    try:
+        r = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+            timeout=10,
+        )
+        if r.status_code == 200:
+            for item in r.json().get("models", []):
+                methods = item.get("supportedGenerationMethods", [])
+                name = str(item.get("name", "")).removeprefix("models/")
+                if "generateContent" in methods and "flash" in name and "tts" not in name and "image" not in name and "audio" not in name:
+                    discovered.append(name)
+    except Exception:
+        pass
+
+    ordered: list[str] = []
+    for name in preferred + sorted(discovered, reverse=True):
+        if name and name not in ordered:
+            ordered.append(name)
+    _GEMINI_MODELS_CACHE = ordered[:5] or ["gemini-2.5-flash"]
+    return _GEMINI_MODELS_CACHE
+
+
 def _try_gemini_reply(text: str) -> Optional[str]:
-    """Primary free Gemini AI reply (gemini-2.5-flash) with Google Search grounding + live UoC updates."""
+    """Primary free Gemini AI reply with Google Search grounding + live UoC updates."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
@@ -443,41 +480,46 @@ def _try_gemini_reply(text: str) -> Optional[str]:
         f"'{STUDY_GROUP_MSG}'."
         f"{live_block}"
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
 
-    # 1) Try with Google Search grounding enabled first; 2) fall back without tool if quota/tier rejects it
     use_search_default = os.environ.get("GEMINI_SEARCH_GROUNDING", "true").strip().lower() != "false"
-    attempts = [True, False] if use_search_default else [False]
-    for use_search in attempts:
-        payload: dict = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 200},
-        }
-        if use_search:
-            payload["tools"] = [{"google_search": {}}]
-        try:
-            resp = requests.post(url, json=payload, timeout=20)
-            if resp.status_code != 200:
-                if use_search:
-                    print(f"[INFO] Gemini Google Search grounding returned HTTP {resp.status_code}; falling back to portal-grounded reply.")
-                    continue
-                return None
-            data = resp.json()
-            reply = (
-                data.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
-            )
-            if reply:
-                return reply[:700]
-        except Exception as exc:
+    models = _get_gemini_models(api_key)
+
+    # 1) Try preferred/discovered Flash models with Google Search grounding first, then without search tool
+    for use_search in ([True, False] if use_search_default else [False]):
+        for model in models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            payload: dict = {
+                "system_instruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 200},
+            }
             if use_search:
-                print(f"[INFO] Gemini Search grounding error ({type(exc).__name__}); falling back.")
+                payload["tools"] = [{"google_search": {}}]
+            try:
+                resp = requests.post(url, json=payload, timeout=20)
+                if resp.status_code == 404:
+                    continue
+                if resp.status_code != 200:
+                    try:
+                        emsg = resp.json().get("error", {}).get("message", "")[:140]
+                    except Exception:
+                        emsg = ""
+                    print(f"[INFO] Gemini {model} (search={use_search}) HTTP {resp.status_code}: {emsg}")
+                    continue
+                data = resp.json()
+                reply = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if reply:
+                    print(f"[INFO] Gemini reply OK (model={model}, search={use_search}).")
+                    return reply[:700]
+            except Exception as exc:
+                print(f"[INFO] Gemini {model} (search={use_search}) error ({type(exc).__name__}).")
                 continue
-            return None
     return None
 
 
