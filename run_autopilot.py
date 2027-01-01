@@ -228,13 +228,21 @@ def main() -> int:
 
         if ig_enabled:
             rel_jpg = _save_instagram_jpeg(img_path, slug)
-            pending_ig.append(
-                {
-                    "item_id": slug,
-                    "image_rel_path": rel_jpg,
-                    "caption": ig_caption,
-                }
-            )
+            entry = {
+                "item_id": slug,
+                "image_rel_path": rel_jpg,
+                "caption": ig_caption,
+            }
+            try:
+                from make_trial_reel import build_trial_reel_mp4
+
+                trial_mp4 = PUBLIC_IMG_DIR / f"{slug}_trial.mp4"
+                build_trial_reel_mp4(img_path, trial_mp4)
+                entry["video_rel_path"] = f"published_images/{slug}_trial.mp4"
+                print(f"Queued static Trial Reel MP4: {entry['video_rel_path']} ({trial_mp4.stat().st_size // 1024} KB)")
+            except Exception as exc:
+                print(f"[WARN] Trial Reel MP4 skipped for {slug} ({type(exc).__name__}: {exc})")
+            pending_ig.append(entry)
             delivered = True
 
         if delivered:

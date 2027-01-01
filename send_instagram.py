@@ -280,7 +280,108 @@ def publish_image_to_instagram(image_url: str, caption: str) -> str:
     return media_id
 
 
-def main(manifest_path: str) -> int:
+def _trial_api_base(token: str) -> str:
+    """Use v23.0 by default for Trial Reels (trial_params), configurable via env."""
+    ver = os.environ.get("INSTAGRAM_TRIAL_GRAPH_VERSION", "v23.0").strip() or "v23.0"
+    if token.startswith("IG"):
+        return f"https://graph.instagram.com/{ver}"
+    return f"https://graph.facebook.com/{ver}"
+
+
+def publish_trial_reel_to_instagram(video_url: str, caption: str) -> str:
+    """Publish a static vertical MP4 strictly as an Instagram Trial Reel.
+
+    - NO collaborators, NO user_tags, NO @mentions appended.
+    - NO share_to_feed flag.
+    - NEVER falls back to publishing a normal Reel if Meta rejects trial_params.
+    """
+    token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    ig_user_id = os.environ.get("INSTAGRAM_USER_ID", "").strip()
+    if not token or not ig_user_id:
+        raise RuntimeError("Missing INSTAGRAM_ACCESS_TOKEN or INSTAGRAM_USER_ID.")
+
+    _wait_for_url(video_url, max_wait_s=45)
+    strategy = os.environ.get("INSTAGRAM_TRIAL_GRADUATION", "MANUAL").strip().upper() or "MANUAL"
+    if strategy not in ("MANUAL", "SS_PERFORMANCE"):
+        strategy = "MANUAL"
+
+    base = _trial_api_base(token)
+    resolved_id = ig_user_id
+    data = {
+        "media_type": "REELS",
+        "video_url": video_url,
+        "caption": caption[:2200],
+        "trial_params": json.dumps({"graduation_strategy": strategy}),
+        "access_token": token,
+    }
+
+    resp = requests.post(f"{base}/{resolved_id}/media", data=data, timeout=60)
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = {"raw": resp.text[:400]}
+
+    # Auto-resolve IG Business ID once if needed, keeping trial_params STRICTLY enabled!
+    if (resp.status_code not in (200, 201) or "id" not in payload):
+        err_msg = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
+        low = str(err_msg).lower()
+        if "does not exist" in low or "unsupported post request" in low:
+            candidate = _resolve_ig_user_id(ig_user_id, token)
+            if candidate != resolved_id:
+                resolved_id = candidate
+                resp = requests.post(f"{base}/{resolved_id}/media", data=data, timeout=60)
+                try:
+                    payload = resp.json()
+                except Exception:
+                    payload = {"raw": resp.text[:400]}
+
+    if resp.status_code not in (200, 201) or "id" not in payload:
+        err = payload.get("error", {}).get("message", payload) if isinstance(payload, dict) else payload
+        code = payload.get("error", {}).get("code", "") if isinstance(payload, dict) else ""
+        raise RuntimeError(f"Trial Reel container rejected (HTTP {resp.status_code}, code={code}): {err}")
+
+    creation_id = str(payload["id"])
+    print(f"[INFO] Created Trial Reel container {creation_id} (strategy={strategy}, no collab, no tags).")
+    # Video processing takes longer than images; wait up to 150s cleanly
+    endpoint = f"{base}/{creation_id}"
+    deadline = time.time() + 150
+    while time.time() < deadline:
+        r = requests.get(
+            endpoint,
+            params={"fields": "status_code,status", "access_token": token},
+            timeout=20,
+        )
+        try:
+            st = r.json()
+        except Exception:
+            st = {}
+        sc = st.get("status_code", "")
+        if sc in ("FINISHED", ""):
+            break
+        if sc in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Trial Reel container failed: {st}")
+        time.sleep(5)
+    else:
+        raise RuntimeError(f"Timed out waiting for Trial Reel container {creation_id}")
+
+    # Publish strictly using the same Trial Reel Graph version
+    pub_endpoint = f"{base}/{resolved_id}/media_publish"
+    pub_resp = requests.post(
+        pub_endpoint,
+        data={"creation_id": creation_id, "access_token": token},
+        timeout=60,
+    )
+    try:
+        pub_payload = pub_resp.json()
+    except Exception:
+        pub_payload = {"raw": pub_resp.text[:400]}
+    if pub_resp.status_code not in (200, 201) or "id" not in pub_payload:
+        err = pub_payload.get("error", {}).get("message", pub_payload) if isinstance(pub_payload, dict) else pub_payload
+        raise RuntimeError(f"Trial Reel publish error ({pub_resp.status_code}): {err}")
+    return str(pub_payload["id"])
+
+
+def main(manifest_path: str, trial_only: bool = False) -> int:
     if not is_instagram_configured():
         print("Instagram secrets not set — skipping Instagram publish.")
         return 0
@@ -298,33 +399,64 @@ def main(manifest_path: str) -> int:
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
     branch = os.environ.get("GITHUB_REF_NAME", "main").strip() or "main"
     if not repo:
-        raise RuntimeError("GITHUB_REPOSITORY env var is required to build public image URL.")
+        raise RuntimeError("GITHUB_REPOSITORY env var is required to build public media URL.")
 
+    trial_enabled = os.environ.get("INSTAGRAM_TRIAL_REELS", "true").strip().lower() != "false"
     success_count = 0
+    trial_success = 0
     errors: List[str] = []
+
     for idx, entry in enumerate(entries, start=1):
-        rel_path = entry["image_rel_path"].lstrip("/")
-        image_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
         caption = entry["caption"]
-        print(f"[{idx}/{len(entries)}] Publishing to Instagram: {rel_path}")
-        try:
-            media_id = publish_image_to_instagram(image_url, caption)
-            print(f"Published to Instagram! Media ID: {media_id}")
-            success_count += 1
-        except Exception as exc:
-            print(f"[WARN] Failed publishing {rel_path}: {exc}")
-            errors.append(f"{rel_path}: {exc}")
-        # Polite gap between posts
+
+        # 1) Normal Feed Poster (WITH collaborator & tags — skipped in --trial-only mode)
+        if not trial_only:
+            rel_path = entry["image_rel_path"].lstrip("/")
+            image_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
+            print(f"[{idx}/{len(entries)}] Publishing Feed poster to Instagram: {rel_path}")
+            try:
+                media_id = publish_image_to_instagram(image_url, caption)
+                print(f"Published Feed poster to Instagram! Media ID: {media_id}")
+                success_count += 1
+            except Exception as exc:
+                print(f"[WARN] Failed publishing Feed poster {rel_path}: {exc}")
+                errors.append(f"{rel_path}: {exc}")
+
+        # 2) Separate Static Trial Reel (NO collab, NO tags, NO @mentions, strictly Trial Reel only!)
+        video_rel = (entry.get("video_rel_path") or "").lstrip("/")
+        if trial_enabled and video_rel:
+            if not trial_only:
+                time.sleep(6)
+            video_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{video_rel}"
+            print(f"[{idx}/{len(entries)}] Publishing static Trial Reel (NO collab/tags): {video_rel}")
+            try:
+                reel_id = publish_trial_reel_to_instagram(video_url, caption)
+                print(f"Published Instagram Trial Reel! Media ID: {reel_id}")
+                trial_success += 1
+            except Exception as exc:
+                print(f"[WARN] Trial Reel skipped (did NOT post regular Reel) for {video_rel}: {exc}")
+                if trial_only:
+                    errors.append(f"{video_rel}: {exc}")
+
         if idx < len(entries):
             time.sleep(5)
+
+    if trial_only:
+        print(f"[INFO] Trial-only summary: {trial_success}/{len(entries)} Trial Reel(s) published.")
+        if errors and trial_success == 0:
+            raise RuntimeError(f"All Trial Reels failed: {'; '.join(errors)}")
+        return 0
 
     if errors and success_count == 0:
         raise RuntimeError(f"All Instagram posts failed: {'; '.join(errors)}")
     if errors:
-        print(f"[WARN] Completed with {success_count}/{len(entries)} published; {len(errors)} failed.")
+        print(f"[WARN] Completed with {success_count}/{len(entries)} Feed posts published; {len(errors)} failed.")
     return 0
 
 
 if __name__ == "__main__":
-    arg = sys.argv[1] if len(sys.argv) > 1 else "output/pending_ig.json"
-    raise SystemExit(main(arg))
+    args = sys.argv[1:]
+    trial_only_flag = "--trial-only" in args
+    pos = [a for a in args if a != "--trial-only"]
+    arg = pos[0] if pos else "output/pending_ig.json"
+    raise SystemExit(main(arg, trial_only=trial_only_flag))
