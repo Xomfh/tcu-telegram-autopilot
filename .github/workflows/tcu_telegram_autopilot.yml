@@ -155,6 +155,6 @@ jobs:
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
             git add state/replied.json state/yt_state.json state/troll_state.json 2>/dev/null || true
             git commit -m "chore: update auto-reply, YouTube and troll ideas state"
-            git pull --rebase origin main
+            git pull --rebase -X theirs origin main
             git push
           fi
