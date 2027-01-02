@@ -521,6 +521,149 @@ async function queueOwnerCustomPost(env, entry) {
   return { queued: true, dispatched };
 }
 
+const PLATFORM_ORDER = ["tg", "ig", "yt"];
+const PLATFORM_TOKEN_MAP = {
+  all: ["tg", "ig", "yt"],
+  tg: ["tg"],
+  telegram: ["tg"],
+  ig: ["ig"],
+  insta: ["ig"],
+  instagram: ["ig"],
+  yt: ["yt"],
+  youtube: ["yt"],
+};
+
+function normalizePlatforms(list) {
+  const chosen = new Set();
+  for (const item of list || []) {
+    const key = String(item || "").trim().toLowerCase();
+    for (const p of PLATFORM_TOKEN_MAP[key] || []) {
+      chosen.add(p);
+    }
+  }
+  const ordered = PLATFORM_ORDER.filter((p) => chosen.has(p));
+  return ordered.length ? ordered : [...PLATFORM_ORDER];
+}
+
+function formatPlatformsLabel(platforms) {
+  return normalizePlatforms(platforms)
+    .map((p) => p.toUpperCase())
+    .join(" + ");
+}
+
+function parsePlatformSuffix(suffix) {
+  const s = String(suffix || "").toLowerCase();
+  if (!s) return null;
+  if (s === "all") return [...PLATFORM_ORDER];
+  const m = s.match(/^(?:tg|ig|yt)+$/);
+  if (!m) return null;
+  const parts = s.match(/(?:tg|ig|yt)/g) || [];
+  return normalizePlatforms(parts);
+}
+
+function consumeLeadingPlatformTokens(text) {
+  let remaining = String(text || "").trimStart();
+  const matched = [];
+  const tokenRe =
+    /^((?:all|tg|telegram|ig|insta|instagram|yt|youtube)(?:[,+/](?:all|tg|telegram|ig|insta|instagram|yt|youtube))*)([:,+]?)(?=\s|$)/i;
+  while (remaining) {
+    const m = remaining.match(tokenRe);
+    if (!m) break;
+    const rawGroup = m[1];
+    const trail = m[2] || "";
+    for (const tok of rawGroup.split(/[,+/]/)) {
+      if (tok) matched.push(tok);
+    }
+    remaining = remaining.slice(m[0].length).replace(/^[,\s]+/, "");
+    if (trail === ":") {
+      break;
+    }
+  }
+  return {
+    platforms: matched.length ? normalizePlatforms(matched) : [...PLATFORM_ORDER],
+    body: remaining.trim(),
+    hasExplicitTags: matched.length > 0,
+  };
+}
+
+function parseOwnerPostCommand(rawText, rawCaption, hasPhoto) {
+  const text = String(rawText || "").trim();
+  const caption = String(rawCaption || "").trim();
+
+  // 1) Slash command: /post, /postall, /posttg, /postig, /postyt, /posttgig, /posttgyt, /postigyt, etc.
+  const slashMatch = text.match(/^\/post([a-z]*)(?:@[A-Za-z0-9_]+)?(?:[:\s]\s*([\s\S]*))?$/i);
+  if (slashMatch) {
+    const suffix = (slashMatch[1] || "").toLowerCase();
+    const rest = (slashMatch[2] || "").trim();
+    const suffixPlatforms = suffix ? parsePlatformSuffix(suffix) : null;
+    if (suffix && !suffixPlatforms) {
+      return null; // e.g. /posthelp or unrelated /post... command
+    }
+    if (suffixPlatforms) {
+      return {
+        platforms: suffixPlatforms,
+        text: rest.replace(/^:\s*/, "").trim(),
+      };
+    }
+    const parsed = consumeLeadingPlatformTokens(rest);
+    return {
+      platforms: parsed.platforms,
+      text: parsed.body,
+    };
+  }
+
+  // 2) Text prefix: "post: <text>" or "post tg ig: <text>"
+  const colonMatch = text.match(/^post(?:\s+([a-z,+/\s]+?))?\s*:\s*([\s\S]*)$/i);
+  if (colonMatch) {
+    const tagPart = (colonMatch[1] || "").trim();
+    const bodyPart = (colonMatch[2] || "").trim();
+    if (!tagPart) {
+      const parsed = consumeLeadingPlatformTokens(bodyPart);
+      return { platforms: parsed.platforms, text: parsed.body };
+    }
+    const parsedTags = consumeLeadingPlatformTokens(tagPart);
+    if (parsedTags.hasExplicitTags && !parsedTags.body) {
+      return { platforms: parsedTags.platforms, text: bodyPart };
+    }
+  }
+
+  // 3) Photo upload (with optional /post ... or /posttgig caption)
+  if (hasPhoto) {
+    if (caption) {
+      const capCmd = parseOwnerPostCommand(caption, "", false);
+      if (capCmd) {
+        return capCmd;
+      }
+    }
+    return {
+      platforms: [...PLATFORM_ORDER],
+      text: caption,
+    };
+  }
+
+  return null;
+}
+
+function ownerPostHelpText() {
+  return (
+    "📤 TCU Owner Tools (Instant Webhook Bot):\n\n" +
+    "1) Platform-Selective Custom Post:\n" +
+    "   • /post <news> അല്ലെങ്കിൽ /postall <news> → TG + IG + YT\n" +
+    "   • /posttg <news> → Telegram മാത്രം\n" +
+    "   • /postig <news> → Instagram (Feed + Trial Reel) മാത്രം\n" +
+    "   • /postyt <news> → YouTube 16:9 മാത്രം\n" +
+    "   • /posttgig <news> → TG + IG (YT ഒഴിവാക്കും, ക്വാട്ട ലാഭിക്കാം!)\n" +
+    "   • /posttgyt <news> → TG + YT\n" +
+    "   • /postigyt <news> → IG + YT\n" +
+    "   • സ്പേസ് ഇട്ടും ഉപയോഗിക്കാം: /post tg ig <news> അല്ലെങ്കിൽ post tg ig: <news>\n" +
+    "   • ഫോട്ടോ അയക്കുമ്പോൾ ക്യാപ്ഷനിൽ /post tg ig അല്ലെങ്കിൽ /post yt എന്ന് കൊടുക്കാം!\n\n" +
+    "2) PDF Vault & Study Tools:\n" +
+    "   • /materials — സേവ് ചെയ്ത PDF-കൾ കാണാൻ\n" +
+    "   • /notes — Sem 1–6 PDF മെനു\n" +
+    "   • /quiz [1-5] <topic> | /answer <doubt> | /plan <course days>"
+  );
+}
+
 async function handleUpdate(env, update) {
   const token = env.TELEGRAM_BOT_TOKEN;
   if (!token || !update) return;
@@ -548,12 +691,7 @@ async function handleUpdate(env, update) {
       await tgCall(token, "sendMessage", {
         chat_id: chatId,
         reply_to_message_id: msgId,
-        text:
-          "📤 TCU Instant Webhook Bot (Owner Tools):\n\n" +
-          "• /materials — സേവ് ചെയ്ത PDF-കൾ കാണാൻ\n" +
-          "• /notes — Sem 1–6 PDF മെനു\n" +
-          "• /quiz [1-5] <topic> | /answer <doubt> | /plan <course days>\n" +
-          "• /post <news> അല്ലെങ്കിൽ ഫോട്ടോ — GITHUB_PAT സെറ്റ് ചെയ്താൽ ക്യൂവിൽ ചേർക്കും!",
+        text: ownerPostHelpText(),
       });
       return;
     }
@@ -565,20 +703,38 @@ async function handleUpdate(env, update) {
       await tgCall(token, "sendMessage", { chat_id: chatId, text: text.slice(0, 3900), reply_to_message_id: msgId });
       return;
     }
-    const postMatch = rawText.match(/^(?:\/post|post\s*:)\s*(.+)/is);
-    if ((msg.photo && msg.photo.length) || postMatch) {
+    const hasPhoto = Boolean(msg.photo && msg.photo.length);
+    const parsedPost = parseOwnerPostCommand(rawText, rawCaption, hasPhoto);
+    if (parsedPost) {
+      if (!hasPhoto && !parsedPost.text) {
+        await tgCall(token, "sendMessage", {
+          chat_id: chatId,
+          reply_to_message_id: msgId,
+          text:
+            `ℹ️ പോസ്റ്റ് ചെയ്യാനുള്ള വാർത്ത കൂടി ചേർക്കൂ (${formatPlatformsLabel(parsedPost.platforms)}).\n` +
+            "ഉദാഹരണം: /post tg ig നാളത്തെ പരീക്ഷ മാറ്റി!\n" +
+            "എല്ലാ കമാൻഡുകളും കാണാൻ: /posthelp",
+        });
+        return;
+      }
+      const platformLabel = formatPlatformsLabel(parsedPost.platforms);
       const res = await queueOwnerCustomPost(env, {
         msg_id: msgId,
-        text: postMatch ? postMatch[1].trim() : rawCaption,
-        photo_file_id: msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : "",
+        text: parsedPost.text,
+        photo_file_id: hasPhoto ? msg.photo[msg.photo.length - 1].file_id : "",
+        platforms: parsedPost.platforms,
       });
+      const detailParts = [];
+      if (parsedPost.platforms.includes("tg")) detailParts.push("Telegram");
+      if (parsedPost.platforms.includes("ig")) detailParts.push("Instagram (Feed & Trial Reel)");
+      if (parsedPost.platforms.includes("yt")) detailParts.push("16:9 YouTube");
       await tgCall(token, "sendMessage", {
         chat_id: chatId,
         reply_to_message_id: msgId,
         text: res.queued && res.dispatched
-          ? "🚀 സ്വീകരിച്ചു! ഉടൻ തന്നെ Telegram, Instagram (Feed & Trial Reel), 16:9 YouTube എന്നിവയിലേക്ക് പബ്ലിഷിംഗ് തുടങ്ങി!"
+          ? `🚀 സ്വീകരിച്ചു! [${platformLabel}]\nഉടൻ തന്നെ ${detailParts.join(", ")} എന്നിവയിലേക്ക് പബ്ലിഷിംഗ് തുടങ്ങി!`
           : res.queued
-            ? "✅ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു! അടുത്ത ഓട്ടോപൈലറ്റ് റണ്ണിൽ (≤15 മിനിറ്റ്) TG + IG + YT-ലേക്ക് പബ്ലിഷ് ആകും."
+            ? `✅ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു! [${platformLabel}]\nഅടുത്ത ഓട്ടോപൈലറ്റ് റണ്ണിൽ (≤15 മിനിറ്റ്) ${detailParts.join(", ")}-ലേക്ക് പബ്ലിഷ് ആകും.`
             : "ℹ️ ഓട്ടോ-പബ്ലിഷ് ഓൺ ആക്കാൻ Cloudflare Worker-ൽ GITHUB_PAT (repo+workflow) സീക്രട്ട് കൂടി ചേർക്കൂ.",
       });
       return;
@@ -804,7 +960,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
-          version: "2.4",
+          version: "2.5",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),

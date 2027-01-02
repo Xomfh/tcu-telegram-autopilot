@@ -593,9 +593,15 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
             if low_t in ("/posthelp", "/help"):
                 help_msg = (
                     "📤 Owner Tools (TCU Bot DM):\n\n"
-                    "1) Custom Auto-Post (TG + IG Post & Trial Reel + YT 16:9):\n"
-                    "   • ഫോട്ടോ അയക്കുക, അല്ലെങ്കിൽ\n"
-                    "   • /post നിങ്ങളുടെ വാർത്തയും ലിങ്കും\n\n"
+                    "1) Platform-Selective Custom Auto-Post:\n"
+                    "   • /post <news> അല്ലെങ്കിൽ /postall <news> → TG + IG + YT\n"
+                    "   • /posttg <news> → Telegram മാത്രം\n"
+                    "   • /postig <news> → Instagram (Feed + Trial Reel) മാത്രം\n"
+                    "   • /postyt <news> → YouTube 16:9 മാത്രം\n"
+                    "   • /posttgig <news> → TG + IG (YT ഒഴിവാക്കും!)\n"
+                    "   • /posttgyt <news> → TG + YT | /postigyt <news> → IG + YT\n"
+                    "   • സ്പേസ് ഇട്ടും ഉപയോഗിക്കാം: /post tg ig <news> | post tg ig: <news>\n"
+                    "   • ഫോട്ടോ അയക്കുമ്പോൾ ക്യാപ്ഷനിൽ /post tg ig അല്ലെങ്കിൽ /post yt എന്ന് കൊടുക്കാം!\n\n"
                     "2) PDF Study Material Vault (Telegram Free Storage):\n"
                     "   • ഏതെങ്കിലും PDF (ക്യാപ്ഷനിൽ ഉദാ: MBA 3rd Sem Exam Capsule) ഇവിടെ അയച്ചാൽ അത് സേവ് ചെയ്യും.\n"
                     "   • /materials — സേവ് ചെയ്ത PDF-കളുടെ പട്ടിക കാണാൻ.\n\n"
@@ -680,8 +686,31 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
                     pass
                 continue
 
-            post_match = re.match(r"^(?:/post|post\s*:)\s*(.+)", raw_text, flags=re.IGNORECASE | re.DOTALL)
-            if photos or post_match:
+            from custom_post import format_platforms_label, parse_owner_post_command
+
+            has_photo = bool(photos)
+            parsed_post = parse_owner_post_command(raw_text, raw_caption, has_photo=has_photo)
+            if parsed_post is not None:
+                sel_platforms = parsed_post["platforms"]
+                platform_label = format_platforms_label(sel_platforms)
+                if not has_photo and not parsed_post["text"]:
+                    try:
+                        requests.post(
+                            f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={
+                                "chat_id": chat_id,
+                                "text": (
+                                    f"ℹ️ പോസ്റ്റ് ചെയ്യാനുള്ള വാർത്ത കൂടി ചേർക്കൂ ({platform_label}).\n"
+                                    "ഉദാഹരണം: /post tg ig നാളത്തെ പരീക്ഷ മാറ്റി!\n"
+                                    "എല്ലാ കമാൻഡുകളും കാണാൻ: /posthelp"
+                                ),
+                                "reply_to_message_id": msg_id,
+                            },
+                            timeout=15,
+                        )
+                    except Exception:
+                        pass
+                    continue
                 q_file = ROOT / "state" / "custom_queue.json"
                 queue: list[dict[str, Any]] = []
                 if q_file.exists():
@@ -693,21 +722,29 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
                         queue = []
                 entry: dict[str, Any] = {
                     "msg_id": msg_id,
-                    "text": (post_match.group(1).strip() if post_match else raw_caption),
-                    "photo_file_id": (photos[-1].get("file_id", "") if photos else ""),
+                    "text": parsed_post["text"],
+                    "photo_file_id": (photos[-1].get("file_id", "") if has_photo else ""),
+                    "platforms": sel_platforms,
                 }
                 queue.append(entry)
                 q_file.parent.mkdir(parents=True, exist_ok=True)
                 q_file.write_text(json.dumps(queue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-                print(f"[INFO] Queued owner custom post (has_photo={bool(entry['photo_file_id'])}).")
+                print(f"[INFO] Queued owner custom post (platforms={sel_platforms}, has_photo={has_photo}).")
+                detail_parts = []
+                if "tg" in sel_platforms:
+                    detail_parts.append("Telegram")
+                if "ig" in sel_platforms:
+                    detail_parts.append("Instagram (Feed + Trial Reel)")
+                if "yt" in sel_platforms:
+                    detail_parts.append("YouTube 16:9")
                 try:
                     requests.post(
                         f"https://api.telegram.org/bot{token}/sendMessage",
                         json={
                             "chat_id": chat_id,
                             "text": (
-                                "✅ സ്വീകരിച്ചു! നിങ്ങളുടെ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു.\n"
-                                "അടുത്ത റണ്ണിൽ (≤15 മിനിറ്റ്) ഇത് Telegram, Instagram (Feed + Trial Reel), YouTube 16:9 വീഡിയോ എന്നിവയിലേക്ക് ഓട്ടോമാറ്റിക്കായി പബ്ലിഷ് ആകും!"
+                                f"✅ സ്വീകരിച്ചു! നിങ്ങളുടെ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു. [{platform_label}]\n"
+                                f"അടുത്ത റണ്ണിൽ (≤15 മിനിറ്റ്) ഇത് {', '.join(detail_parts)} എന്നിവയിലേക്ക് ഓട്ടോമാറ്റിക്കായി പബ്ലിഷ് ആകും!"
                             ),
                             "reply_to_message_id": msg_id,
                         },

@@ -143,11 +143,124 @@ def _append_ig_manifest(entry: dict[str, Any]) -> None:
     )
 
 
+PLATFORM_ORDER = ("tg", "ig", "yt")
+_PLATFORM_TOKEN_MAP: dict[str, tuple[str, ...]] = {
+    "all": PLATFORM_ORDER,
+    "tg": ("tg",),
+    "telegram": ("tg",),
+    "ig": ("ig",),
+    "insta": ("ig",),
+    "instagram": ("ig",),
+    "yt": ("yt",),
+    "youtube": ("yt",),
+}
+_LEADING_PLATFORM_TOKEN_RE = re.compile(
+    r"^((?:all|tg|telegram|ig|insta|instagram|yt|youtube)"
+    r"(?:[,+/](?:all|tg|telegram|ig|insta|instagram|yt|youtube))*)([:,+]?)(?=\s|$)",
+    flags=re.IGNORECASE,
+)
+
+
+def normalize_platforms(raw: Any) -> list[str]:
+    chosen: set[str] = set()
+    if isinstance(raw, str):
+        items = re.split(r"[,+/\s]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(x) for x in raw]
+    else:
+        items = []
+    for item in items:
+        for p in _PLATFORM_TOKEN_MAP.get(item.strip().lower(), ()):
+            chosen.add(p)
+    ordered = [p for p in PLATFORM_ORDER if p in chosen]
+    return ordered if ordered else list(PLATFORM_ORDER)
+
+
+def format_platforms_label(platforms: list[str]) -> str:
+    return " + ".join(p.upper() for p in normalize_platforms(platforms))
+
+
+def _parse_platform_suffix(suffix: str) -> Optional[list[str]]:
+    s = (suffix or "").lower()
+    if not s:
+        return None
+    if s == "all":
+        return list(PLATFORM_ORDER)
+    if not re.fullmatch(r"(?:tg|ig|yt)+", s):
+        return None
+    return normalize_platforms(re.findall(r"(?:tg|ig|yt)", s))
+
+
+def _consume_leading_platform_tokens(text: str) -> tuple[list[str], str, bool]:
+    remaining = (text or "").lstrip()
+    matched: list[str] = []
+    while remaining:
+        m = _LEADING_PLATFORM_TOKEN_RE.match(remaining)
+        if not m:
+            break
+        raw_group, trail = m.group(1), m.group(2) or ""
+        for tok in re.split(r"[,+/]", raw_group):
+            if tok:
+                matched.append(tok)
+        remaining = remaining[m.end() :].lstrip(", \t\r\n")
+        if trail == ":":
+            break
+    platforms = normalize_platforms(matched) if matched else list(PLATFORM_ORDER)
+    return platforms, remaining.strip(), bool(matched)
+
+
+def parse_owner_post_command(raw_text: str, raw_caption: str = "", has_photo: bool = False) -> Optional[dict[str, Any]]:
+    text = (raw_text or "").strip()
+    caption = (raw_caption or "").strip()
+
+    # 1) Slash command: /post, /postall, /posttg, /postig, /postyt, /posttgig, /posttgyt, /postigyt, etc.
+    slash_m = re.match(r"^/post([a-z]*)(?:@[A-Za-z0-9_]+)?(?:[:\s]\s*([\s\S]*))?$", text, flags=re.IGNORECASE)
+    if slash_m:
+        suffix = (slash_m.group(1) or "").lower()
+        rest = (slash_m.group(2) or "").strip()
+        suffix_platforms = _parse_platform_suffix(suffix) if suffix else None
+        if suffix and not suffix_platforms:
+            return None
+        if suffix_platforms:
+            return {
+                "platforms": suffix_platforms,
+                "text": re.sub(r"^:\s*", "", rest).strip(),
+            }
+        platforms, body, _ = _consume_leading_platform_tokens(rest)
+        return {"platforms": platforms, "text": body}
+
+    # 2) Text prefix: "post: <text>" or "post tg ig: <text>"
+    colon_m = re.match(r"^post(?:\s+([a-z,+/\s]+?))?\s*:\s*([\s\S]*)$", text, flags=re.IGNORECASE)
+    if colon_m:
+        tag_part = (colon_m.group(1) or "").strip()
+        body_part = (colon_m.group(2) or "").strip()
+        if not tag_part:
+            platforms, body, _ = _consume_leading_platform_tokens(body_part)
+            return {"platforms": platforms, "text": body}
+        tag_platforms, leftover, has_tags = _consume_leading_platform_tokens(tag_part)
+        if has_tags and not leftover:
+            return {"platforms": tag_platforms, "text": body_part}
+
+    # 3) Photo upload (with optional /post ... or /posttgig caption)
+    if has_photo:
+        if caption:
+            cap_cmd = parse_owner_post_command(caption, "", False)
+            if cap_cmd is not None:
+                return cap_cmd
+        return {"platforms": list(PLATFORM_ORDER), "text": caption}
+
+    return None
+
+
 def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
     raw_text = (entry.get("text") or "").strip()
     photo_file_id = (entry.get("photo_file_id") or "").strip()
+    platforms = normalize_platforms(entry.get("platforms"))
+    want_tg = "tg" in platforms
+    want_ig = "ig" in platforms
+    want_yt = "yt" in platforms
     if not raw_text and not photo_file_id:
         return False
 
@@ -163,91 +276,99 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
     jpg_path = PUBLIC_IMG_DIR / f"{slug}.jpg"
     trial_mp4 = PUBLIC_IMG_DIR / f"{slug}_trial.mp4"
 
-    # 1) Use uploaded Telegram photo OR render official TCU QR poster
-    if photo_file_id:
-        tmp_dl = OUTPUT_DIR / f"{slug}_dl.jpg"
-        ok = _download_telegram_photo(photo_file_id, token, tmp_dl)
-        if not ok:
-            _notify_owner(token, owner_chat_id, "⚠️ നിങ്ങൾ അയച്ച ഫോട്ടോ ഡൗൺലോഡ് ചെയ്യാനായില്ല — വീണ്ടും അയക്കൂ.")
-            return False
-        with Image.open(tmp_dl) as im:
-            rgb = im.convert("RGB")
-            rgb.save(png_path, format="PNG")
-            rgb.save(jpg_path, format="JPEG", quality=94, optimize=True)
-        tmp_dl.unlink(missing_ok=True)
-    else:
-        clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
-        if len(clean_poster_text) > 260:
-            clean_poster_text = clean_poster_text[:260].rsplit(" ", 1)[0].strip(" ,:-.") + "..."
-        render_update_poster(
-            title=clean_poster_text,
-            published_date=today_str,
-            category=category,
-            output_path=png_path,
-        )
-        with Image.open(png_path) as im:
-            im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)
+    # 1) Render/save poster only when Telegram or Instagram is selected
+    if want_tg or want_ig:
+        if photo_file_id:
+            tmp_dl = OUTPUT_DIR / f"{slug}_dl.jpg"
+            ok = _download_telegram_photo(photo_file_id, token, tmp_dl)
+            if not ok:
+                _notify_owner(token, owner_chat_id, "⚠️ നിങ്ങൾ അയച്ച ഫോട്ടോ ഡൗൺലോഡ് ചെയ്യാനായില്ല — വീണ്ടും അയക്കൂ.")
+                return False
+            with Image.open(tmp_dl) as im:
+                rgb = im.convert("RGB")
+                rgb.save(png_path, format="PNG")
+                rgb.save(jpg_path, format="JPEG", quality=94, optimize=True)
+            tmp_dl.unlink(missing_ok=True)
+        else:
+            clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
+            if len(clean_poster_text) > 260:
+                clean_poster_text = clean_poster_text[:260].rsplit(" ", 1)[0].strip(" ,:-.") + "..."
+            render_update_poster(
+                title=clean_poster_text,
+                published_date=today_str,
+                category=category,
+                output_path=png_path,
+            )
+            with Image.open(png_path) as im:
+                im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)
 
     # 2) Build captions
     clean_cap_text = raw_text.replace("*", "").strip()
-    if clean_cap_text and len(clean_cap_text) > 10:
-        tg_caption = build_caption(clean_cap_text, today_str, category, url, max_chars=990, html_links=True)
-        ig_caption = build_caption(clean_cap_text, today_str, category, url, max_chars=2050, html_links=False)
-    else:
-        tg_caption = build_caption("കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്!", today_str, category, url, max_chars=990, html_links=True)
-        ig_caption = build_caption("കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്!", today_str, category, url, max_chars=2050, html_links=False)
+    cap_source = clean_cap_text if (clean_cap_text and len(clean_cap_text) > 10) else "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്!"
 
     # 3) Publish to Telegram channel(s) based on audience classification
     audience = classify_audience(raw_text or title)
-    targets = get_telegram_targets(audience)
-    tg_sent = 0
-    for target in targets:
-        try:
-            send_photo_to_telegram(png_path, tg_caption, chat_ids=[target])
-            tg_sent += 1
-        except Exception as exc:
-            print(f"[WARN] Custom post Telegram send failed for target: {exc}")
+    tg_status = "Skipped (തിരഞ്ഞെടുത്തില്ല)"
+    if want_tg:
+        tg_caption = build_caption(cap_source, today_str, category, url, max_chars=990, html_links=True)
+        targets = get_telegram_targets(audience)
+        tg_sent = 0
+        for target in targets:
+            try:
+                send_photo_to_telegram(png_path, tg_caption, chat_ids=[target])
+                tg_sent += 1
+            except Exception as exc:
+                print(f"[WARN] Custom post Telegram send failed for target: {exc}")
+        tg_status = f"{tg_sent}/{len(targets)}"
 
     # 4) Queue Instagram Feed Poster + Static Trial Reel MP4
-    ig_entry: dict[str, Any] = {
-        "item_id": slug,
-        "image_rel_path": f"published_images/{slug}.jpg",
-        "caption": ig_caption,
-    }
-    try:
-        build_trial_reel_mp4(png_path, trial_mp4)
-        ig_entry["video_rel_path"] = f"published_images/{slug}_trial.mp4"
-    except Exception as exc:
-        print(f"[WARN] Custom Trial Reel MP4 skipped ({type(exc).__name__}: {exc})")
-    _append_ig_manifest(ig_entry)
+    ig_status = "Skipped (തിരഞ്ഞെടുത്തില്ല)"
+    if want_ig:
+        ig_caption = build_caption(cap_source, today_str, category, url, max_chars=2050, html_links=False)
+        ig_entry: dict[str, Any] = {
+            "item_id": slug,
+            "image_rel_path": f"published_images/{slug}.jpg",
+            "caption": ig_caption,
+        }
+        try:
+            build_trial_reel_mp4(png_path, trial_mp4)
+            ig_entry["video_rel_path"] = f"published_images/{slug}_trial.mp4"
+        except Exception as exc:
+            print(f"[WARN] Custom Trial Reel MP4 skipped ({type(exc).__name__}: {exc})")
+        _append_ig_manifest(ig_entry)
+        ig_status = "ക്യൂ ചെയ്തു (ഉടൻ പബ്ലിഷ് ആകും)"
 
     # 5) Build & upload 16:9 YouTube Explainer video (NotebookLM -> make_yt_video fallback)
-    yt_items = [
-        {
-            "category": category,
-            "title": raw_text or title,
-            "source": "TCU Update",
-            "date": today_str,
-            "url": url,
-            "priority": "1",
-        }
-    ]
-    yt_res: Optional[dict[str, str]] = None
-    try:
-        pack_dir = build_pack_files("instant", today_str, yt_items, slot_label="Custom Update")
-        yt_res = _maybe_render_and_upload_youtube(
-            pack_dir, "instant", today_str, yt_items, dry_run=False, slot_label="Custom Update"
-        )
-        if yt_res:
-            _notify_yt_uploaded(yt_res, today_str, "instant", slot_label="Custom Update")
-    except Exception as exc:
-        print(f"[WARN] Custom post YouTube pipeline error ({type(exc).__name__}: {exc})")
+    yt_status = "Skipped (തിരഞ്ഞെടുത്തില്ല)"
+    if want_yt:
+        yt_items = [
+            {
+                "category": category,
+                "title": raw_text or title,
+                "source": "TCU Update",
+                "date": today_str,
+                "url": url,
+                "priority": "1",
+            }
+        ]
+        yt_res: Optional[dict[str, str]] = None
+        try:
+            pack_dir = build_pack_files("instant", today_str, yt_items, slot_label="Custom Update")
+            yt_res = _maybe_render_and_upload_youtube(
+                pack_dir, "instant", today_str, yt_items, dry_run=False, slot_label="Custom Update"
+            )
+            if yt_res:
+                _notify_yt_uploaded(yt_res, today_str, "instant", slot_label="Custom Update")
+        except Exception as exc:
+            print(f"[WARN] Custom post YouTube pipeline error ({type(exc).__name__}: {exc})")
+        yt_status = "Uploaded ✅" if (yt_res and yt_res.get("video_id")) else "MP4/Pack DM-ൽ പരിശോധിക്കൂ"
 
+    platform_label = format_platforms_label(platforms)
     status_lines = [
-        f"✅ Custom Post പ്രോസസ് ചെയ്തു! ({audience.upper()})",
-        f"• Telegram ചാനലുകൾ: {tg_sent}/{len(targets)}",
-        "• Instagram (Feed Poster + Trial Reel): ക്യൂ ചെയ്തു (ഉടൻ പബ്ലിഷ് ആകും)",
-        f"• YouTube 16:9: {'Uploaded ✅' if (yt_res and yt_res.get('video_id')) else 'MP4/Pack DM-ൽ പരിശോധിക്കൂ'}",
+        f"✅ Custom Post പ്രോസസ് ചെയ്തു! [{platform_label}] ({audience.upper()})",
+        f"• Telegram ചാനലുകൾ: {tg_status}",
+        f"• Instagram (Feed Poster + Trial Reel): {ig_status}",
+        f"• YouTube 16:9: {yt_status}",
     ]
     _notify_owner(token, owner_chat_id, "\n".join(status_lines))
     return True
