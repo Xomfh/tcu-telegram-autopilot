@@ -73,10 +73,12 @@ def _guess_category(text: str) -> str:
         return "postponement"
     if any(k in low for k in ("revaluat", "scrutiny", "പുനർമൂല്യ")):
         return "revaluation"
-    if any(k in low for k in ("result", "ഫലം", "റിസൾട്ട്")):
-        return "result"
     if any(k in low for k in ("timetable", "time table", "ടൈംടേബിൾ")):
         return "timetable"
+    if any(k in low for k in ("എന്ന് വരും", "പ്രതീക്ഷ", "സാധ്യത", "expected", "when will")):
+        return "notification"
+    if any(k in low for k in ("result", "ഫലം", "റിസൾട്ട്")):
+        return "result"
     if any(k in low for k in ("notification", "നോട്ടിഫിക്കേഷൻ", "അറിയിപ്പ്")):
         return "notification"
     return "news"
@@ -174,8 +176,11 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
             rgb.save(jpg_path, format="JPEG", quality=94, optimize=True)
         tmp_dl.unlink(missing_ok=True)
     else:
+        clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
+        if len(clean_poster_text) > 260:
+            clean_poster_text = clean_poster_text[:260].rsplit(" ", 1)[0].strip(" ,:-.") + "..."
         render_update_poster(
-            title=raw_text[:270],
+            title=clean_poster_text,
             published_date=today_str,
             category=category,
             output_path=png_path,
@@ -184,9 +189,10 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
             im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)
 
     # 2) Build captions
-    if raw_text and len(raw_text) > 10:
-        tg_caption = build_caption(raw_text, today_str, category, url, max_chars=990, html_links=True)
-        ig_caption = build_caption(raw_text, today_str, category, url, max_chars=2050, html_links=False)
+    clean_cap_text = raw_text.replace("*", "").strip()
+    if clean_cap_text and len(clean_cap_text) > 10:
+        tg_caption = build_caption(clean_cap_text, today_str, category, url, max_chars=990, html_links=True)
+        ig_caption = build_caption(clean_cap_text, today_str, category, url, max_chars=2050, html_links=False)
     else:
         tg_caption = build_caption("കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്!", today_str, category, url, max_chars=990, html_links=True)
         ig_caption = build_caption("കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്!", today_str, category, url, max_chars=2050, html_links=False)

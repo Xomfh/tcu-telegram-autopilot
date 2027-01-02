@@ -457,6 +457,21 @@ async function sendQuizPolls(env, chatId, topic, count, replyToId) {
   }
 }
 
+function b64DecodeUtf8(b64) {
+  const bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function b64EncodeUtf8(str) {
+  const bytes = new TextEncoder().encode(String(str || ""));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
 async function queueOwnerCustomPost(env, entry) {
   if (!env.GITHUB_PAT) return { queued: false, dispatched: false };
   const apiBase = `https://api.github.com/repos/${GH_REPO}/contents/state/custom_queue.json`;
@@ -472,13 +487,13 @@ async function queueOwnerCustomPost(env, entry) {
     if (getRes.ok) {
       const info = await getRes.json();
       sha = info.sha;
-      const decoded = atob(String(info.content || "").replace(/\s+/g, ""));
+      const decoded = b64DecodeUtf8(info.content);
       const parsed = JSON.parse(decoded);
       if (Array.isArray(parsed)) existing = parsed;
     }
   } catch {}
   existing.push(entry);
-  const contentB64 = btoa(unescape(encodeURIComponent(JSON.stringify(existing, null, 2) + "\n")));
+  const contentB64 = b64EncodeUtf8(JSON.stringify(existing, null, 2) + "\n");
   const putRes = await fetch(apiBase, {
     method: "PUT",
     headers: { ...headers, "Content-Type": "application/json" },
@@ -789,7 +804,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
-          version: "2.3",
+          version: "2.4",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
