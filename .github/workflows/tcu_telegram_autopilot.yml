@@ -136,10 +136,14 @@ jobs:
           if [ -n "$(git status --porcelain state/seen.json state/custom_queue.json published_images/ 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            git add state/seen.json state/custom_queue.json published_images/ 2>/dev/null || git add state/seen.json
-            git commit -m "chore: update seen CU updates, custom queue and published images"
-            git pull --rebase -X theirs origin main
-            git push
+            for p in state/seen.json state/custom_queue.json published_images/; do
+              [ -e "$p" ] && git add "$p"
+            done
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update seen CU updates, custom queue and published images"
+              git pull --rebase -X theirs origin main
+              git push
+            fi
           fi
 
       - name: Publish queued posters to Instagram
