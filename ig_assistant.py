@@ -1,0 +1,207 @@
+"""Instagram Comment-to-DM & DM Study Assistant helpers for TCU (inspired by ayuuxh2/insta-p8).
+
+Works natively with our existing official Meta Instagram Graph API setup + free GEMINI_API_KEY
+inside `auto_reply.py` (no Vercel, Supabase, or extra API keys needed):
+- Comment-to-DM triggers:
+  - `notes`, `note`, `pdf`, `capsule`, `exam capsule`, `pyq`, `qp`, `question paper`,
+    `syllabus`, `module`, `study material`, `നോട്ട്`, `നോട്സ്`, `ക്യാപ്സൂൾ`, `പിഡിഎഫ്`, `സിലബസ്`, `ചോദ്യപേപ്പർ`
+  - `link`, `group`, `whatsapp`, `join`, `telegram`, `dm`, `ലിങ്ക്`, `ഗ്രൂപ്പ്`, `വാട്സാപ്പ്`, `ജോയിൻ`, `ടെലഗ്രാം`
+- DM interactive commands (plain text, Instagram-safe <= 950 chars):
+  - `help` / `menu` / `hi` / `hello` / `start`
+  - `notes` / `links` / `group` / `whatsapp` / `pdf` / `capsule` / `study material`
+  - `quiz <topic>` / `mcq <topic>` (also `/quiz`, `/mcq`) -> plain-text MCQ + answer/explanation
+  - `answer <doubt>` (also `/answer`) -> concise Malayalam + English syllabus answer
+  - `plan <course / days>` (also `/plan`) -> practical exam study plan
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Optional
+
+LINKTREE_URL = "https://linktr.ee/troll_calicut_university"
+TG_UG = "@Troll_Calicut_University"
+TG_PG = "@UG_PG_Entrance_Assistance_TCU"
+IG_MAX_LEN = 950
+
+_NOTES_TRIGGER_RE = re.compile(
+    r"(?:\b(?:notes?|pdf|capsules?|exam\s*capsules?|pyq|qp|question\s*papers?|syllabus|modules?|study\s*materials?)\b|"
+    r"നോട്ട്(?:സ്)?|നോട്സ്|ക്യാപ്സൂൾ|പിഡിഎഫ്|സിലബസ്|ചോദ്യപേപ്പർ|മെറ്റീരിയൽ)",
+    re.IGNORECASE,
+)
+
+_LINK_TRIGGER_RE = re.compile(
+    r"(?:\b(?:links?|groups?|whatsapp|wa|join|telegram|tg|dm\s*me|send\s*link|link\s*pls)\b|"
+    r"ലിങ്ക്|ഗ്രൂപ്പ്|വാട്സാപ്പ്|ജോയിൻ|ടെലഗ്രാം)",
+    re.IGNORECASE,
+)
+
+_EXACT_MENU_RE = re.compile(
+    r"^(?:/?\s*(?:help|menu|start|commands?)|hi+|hello+|hey+|hai+|hlo+|ഹായ്|ഹലോ)\s*[!.?]*$",
+    re.IGNORECASE,
+)
+
+_EXACT_LINKS_RE = re.compile(
+    r"^(?:/?\s*(?:links?|notes?|groups?|whatsapp|telegram|pdf|capsule|study\s*materials?)|"
+    r"ലിങ്ക്|ഗ്രൂപ്പ്|നോട്ട്സ്?|നോട്സ്|ക്യാപ്സൂൾ|പിഡിഎഫ്)\s*[!.?]*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_html(text: str) -> str:
+    """Convert HTML-formatted Telegram replies from study_assistant into clean IG plain text."""
+    s = re.sub(r"<br\s*/?>", "\n", text or "", flags=re.IGNORECASE)
+    s = re.sub(r"</?(?:b|i|code|pre|u|s|a)(?:\s[^>]*)?>", "", s, flags=re.IGNORECASE)
+    s = html.unescape(s)
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    return s[:IG_MAX_LEN]
+
+
+def match_comment_trigger(comment_text: str) -> Optional[dict[str, str]]:
+    """Return Comment-to-DM payload dict if comment asks for links/notes/groups, else None.
+
+    Returns dict with keys:
+      - `kind`: "notes" or "link"
+      - `dm_text`: private DM reply body
+      - `public_ok`: public comment reply when private DM succeeded
+      - `public_fallback`: public comment reply when private DM failed/unavailable
+    """
+    txt = (comment_text or "").strip()
+    if not txt:
+        return None
+
+    # Ignore very long discussions unless they explicitly say link/notes/capsule/pdf/group
+    if _NOTES_TRIGGER_RE.search(txt):
+        return {
+            "kind": "notes",
+            "dm_text": (
+                "📚 Calicut University Study Material & WhatsApp Groups:\n"
+                f"{LINKTREE_URL}\n"
+                "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
+                f"🤖 Telegram PDF Vault & Quiz Bot:\n"
+                f"• UG: {TG_UG}\n"
+                f"• PG/Entrance: {TG_PG}\n"
+                "Telegram-ൽ /notes, /quiz <topic>, /answer <doubt>, /plan <course days> എന്ന് അയച്ച് സൗജന്യമായി ഉപയോഗിക്കാം!\n\n"
+                "ഇവിടെ DM-ൽ 'quiz DBMS' അല്ലെങ്കിൽ 'plan BCom S5 7 days' എന്നും ചോദിക്കാം 😊"
+            )[:IG_MAX_LEN],
+            "public_ok": "DM നോക്കൂ 📩 സ്റ്റഡി മെറ്റീരിയലും ഗ്രൂപ്പ് ലിങ്കും അയച്ചിട്ടുണ്ട്! (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്)",
+            "public_fallback": (
+                f"📚 Study Material & WhatsApp Groups: {LINKTREE_URL} "
+                f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
+            )[:IG_MAX_LEN],
+        }
+
+    if _LINK_TRIGGER_RE.search(txt):
+        return {
+            "kind": "link",
+            "dm_text": (
+                "🔗 Troll Calicut University — Official Links & WhatsApp Groups:\n"
+                f"{LINKTREE_URL}\n"
+                "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
+                f"📲 Telegram Updates & Study Bot:\n"
+                f"• UG: {TG_UG}\n"
+                f"• PG/Entrance: {TG_PG}\n\n"
+                "സംശയങ്ങൾക്കും സ്റ്റഡി ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
+            )[:IG_MAX_LEN],
+            "public_ok": "DM നോക്കൂ 📩 ലിങ്ക് അയച്ചിട്ടുണ്ട്!",
+            "public_fallback": (
+                f"🔗 Links & WhatsApp Groups: {LINKTREE_URL} "
+                f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
+            )[:IG_MAX_LEN],
+        }
+
+    return None
+
+
+def menu_text() -> str:
+    return (
+        "🎓 TCU Instagram Study Bot\n\n"
+        "ഈ കമാൻഡുകൾ DM-ൽ അയക്കൂ:\n"
+        "• notes — സ്റ്റഡി മെറ്റീരിയൽ & WhatsApp ഗ്രൂപ്പുകൾ\n"
+        "• quiz <topic> — MCQ ക്വിസ് (ഉദാ: quiz DBMS)\n"
+        "• answer <doubt> — സംശയത്തിന് ലളിതമായ മറുപടി\n"
+        "• plan <course days> — സ്റ്റഡി പ്ലാൻ (ഉദാ: plan BCom S5 7 days)\n"
+        "• അല്ലെങ്കിൽ ഏത് Calicut University ചോദ്യവും നേരിട്ട് ചോദിക്കാം!\n\n"
+        f"🔗 {LINKTREE_URL}"
+    )[:IG_MAX_LEN]
+
+
+def links_text() -> str:
+    return (
+        "📚 Study Material & WhatsApp Groups:\n"
+        f"{LINKTREE_URL}\n"
+        "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
+        f"🤖 PDF-കൾക്കും Interactive Quiz Polls-നും Telegram-ൽ ജോയിൻ ചെയ്യൂ:\n"
+        f"• UG: {TG_UG}\n"
+        f"• PG/Entrance: {TG_PG}"
+    )[:IG_MAX_LEN]
+
+
+def format_quiz_text(topic: str) -> Optional[str]:
+    from study_assistant import generate_mcqs
+
+    mcqs = generate_mcqs(topic, count=1)
+    if not mcqs:
+        return None
+    q = mcqs[0]
+    letters = ("A", "B", "C", "D")
+    opts_lines = [f"{letters[i]}) {opt}" for i, opt in enumerate(q["options"])]
+    ans_letter = letters[q["correct_index"]]
+    parts = [
+        f"🧠 Quiz: {topic[:60]}",
+        "",
+        q["question"],
+        *opts_lines,
+        "",
+        f"✅ ഉത്തരം: {ans_letter}) {q['options'][q['correct_index']]}",
+    ]
+    if q.get("explanation"):
+        parts.append(f"💡 {q['explanation']}")
+    parts.append("\nവേറെ ക്വിസിന്: quiz <topic>")
+    return "\n".join(parts)[:IG_MAX_LEN]
+
+
+def handle_ig_dm_command(text: str) -> Optional[str]:
+    """Return plain-text reply if an Instagram DM matches a menu/link/study command, else None."""
+    clean = (text or "").strip()
+    if not clean:
+        return None
+
+    if _EXACT_MENU_RE.match(clean):
+        return menu_text()
+
+    if _EXACT_LINKS_RE.match(clean):
+        return links_text()
+
+    cmd_match = re.match(r"^/?(quiz|mcq|answer|plan)\s+(.+)$", clean, flags=re.IGNORECASE | re.DOTALL)
+    if cmd_match:
+        cmd = cmd_match.group(1).lower()
+        arg = cmd_match.group(2).strip()
+        if cmd in ("quiz", "mcq"):
+            # Strip optional leading count like "quiz 1 DBMS"
+            arg = re.sub(r"^[1-5]\s+", "", arg).strip()
+            quiz_txt = format_quiz_text(arg)
+            return quiz_txt or "ക്ഷമിക്കണം, ഇപ്പോൾ ക്വിസ് തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — ഉദാഹരണത്തിന് 'quiz Operating System' എന്ന് വീണ്ടും ശ്രമിക്കൂ!"
+        if cmd == "answer":
+            from study_assistant import generate_syllabus_answer
+
+            return _strip_html(generate_syllabus_answer(arg))
+        if cmd == "plan":
+            from study_assistant import generate_study_plan
+
+            return _strip_html(generate_study_plan(arg))
+
+    # Bare command without argument
+    bare = re.match(r"^/?(quiz|mcq|answer|plan)\s*$", clean, flags=re.IGNORECASE)
+    if bare:
+        cmd = bare.group(1).lower()
+        examples = {
+            "quiz": "quiz DBMS",
+            "mcq": "mcq Operating System",
+            "answer": "answer What is normalization in DBMS?",
+            "plan": "plan BCom S5 7 days",
+        }
+        return f"ഉദാഹരണം: '{examples[cmd]}' എന്ന് DM-ൽ അയക്കൂ!"
+
+    return None

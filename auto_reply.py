@@ -102,7 +102,65 @@ def _is_within_24h(iso_ts: str) -> bool:
         return True
 
 
-def handle_instagram_comments(state: dict[str, Any], token: str, ig_user_id: str, max_replies: int = 20) -> int:
+def _is_within_7d(iso_ts: str) -> bool:
+    if not iso_ts:
+        return True
+    try:
+        dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00").replace("+0000", "+00:00"))
+        age_s = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
+        return 0 <= age_s <= 6.8 * 24 * 3600
+    except Exception:
+        return True
+
+
+def _send_ig_private_reply(
+    token: str,
+    ig_user_id: str,
+    page_id: Optional[str],
+    page_token: Optional[str],
+    comment_id: str,
+    dm_text: str,
+) -> bool:
+    """Send Meta's official Instagram Private Reply DM for a comment (`recipient.comment_id`)."""
+    if page_id and page_token:
+        url = f"https://graph.facebook.com/{GRAPH_VERSION}/{page_id}/messages"
+        auth_token = page_token
+    elif token.startswith("IG") and ig_user_id:
+        url = f"https://graph.instagram.com/{GRAPH_VERSION}/{ig_user_id}/messages"
+        auth_token = token
+    else:
+        return False
+
+    try:
+        sr = requests.post(
+            url,
+            params={"access_token": auth_token},
+            json={
+                "recipient": {"comment_id": comment_id},
+                "message": {"text": dm_text[:980]},
+            },
+            timeout=20,
+        )
+        sp = sr.json() if sr.content else {}
+        if sr.status_code in (200, 201) and (sp.get("message_id") or sp.get("recipient_id")):
+            return True
+        err = sp.get("error", {}).get("message", sp) if isinstance(sp, dict) else sp
+        print(f"[INFO] IG private reply unavailable ({sr.status_code}): {str(err)[:160]}")
+    except Exception as exc:
+        print(f"[WARN] IG private reply error: {type(exc).__name__}")
+    return False
+
+
+def handle_instagram_comments(
+    state: dict[str, Any],
+    token: str,
+    ig_user_id: str,
+    max_replies: int = 20,
+    page_id: Optional[str] = None,
+    page_token: Optional[str] = None,
+) -> int:
+    from ig_assistant import match_comment_trigger
+
     base = _api_base(token)
     replied = set(state["ig_comments"])
     count = 0
@@ -161,11 +219,22 @@ def handle_instagram_comments(state: dict[str, Any], token: str, ig_user_id: str
                 continue
 
             text = (c.get("text") or "").strip()
-            if not looks_like_question(text):
-                continue
-            reply = generate_reply(text, force=False)
-            if not reply:
-                continue
+            trigger = match_comment_trigger(text)
+            dm_sent = False
+            if trigger:
+                if _is_within_7d(c.get("timestamp", "")):
+                    dm_sent = _send_ig_private_reply(
+                        token, ig_user_id, page_id, page_token, cid, trigger["dm_text"]
+                    )
+                    if dm_sent:
+                        print(f"[INFO] Sent IG Comment-to-DM private reply (kind={trigger['kind']})")
+                reply = trigger["public_ok"] if dm_sent else trigger["public_fallback"]
+            else:
+                if not looks_like_question(text):
+                    continue
+                reply = generate_reply(text, force=False)
+                if not reply:
+                    continue
 
             try:
                 pr = requests.post(
@@ -178,14 +247,22 @@ def handle_instagram_comments(state: dict[str, Any], token: str, ig_user_id: str
                     replied.add(cid)
                     state["ig_comments"].append(cid)
                     count += 1
-                    print(f"[INFO] Replied to IG comment ({count}/{max_replies})")
+                    print(f"[INFO] Replied to IG comment ({count}/{max_replies}, dm={dm_sent})")
                     time.sleep(1.5)
                 else:
+                    if dm_sent:
+                        replied.add(cid)
+                        state["ig_comments"].append(cid)
+                        count += 1
                     err = pp.get("error", {}).get("message", pp) if isinstance(pp, dict) else pp
                     print(f"[WARN] IG comment reply failed ({pr.status_code}): {err}")
                     if "permission" in str(err).lower():
                         return count
             except Exception as exc:
+                if dm_sent:
+                    replied.add(cid)
+                    state["ig_comments"].append(cid)
+                    count += 1
                 print(f"[WARN] IG comment reply error: {type(exc).__name__}")
 
     return count
@@ -244,7 +321,9 @@ def handle_instagram_dms(
         text = (newest.get("message") or "").strip()
         if not text:
             continue
-        reply = generate_reply(text, force=True)
+        from ig_assistant import handle_ig_dm_command
+
+        reply = handle_ig_dm_command(text) or generate_reply(text, force=True)
         if not reply:
             continue
 
@@ -870,7 +949,7 @@ def main() -> int:
     if ig_token:
         ig_id, page_id, page_token = _resolve_page_and_ig(ig_token, ig_id_hint)
         if ig_id:
-            c_cnt = handle_instagram_comments(state, ig_token, ig_id)
+            c_cnt = handle_instagram_comments(state, ig_token, ig_id, page_id=page_id, page_token=page_token)
             d_cnt = handle_instagram_dms(state, ig_id, page_id, page_token)
             print(f"[SUMMARY] Instagram replies — comments: {c_cnt}, DMs: {d_cnt}")
             total += c_cnt + d_cnt
