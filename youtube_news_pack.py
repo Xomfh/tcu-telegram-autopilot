@@ -587,6 +587,55 @@ def _send_video_to_telegram_dm(
         return False
 
 
+def _build_yt_hashtags(combined_text: str, is_daily: bool = False) -> tuple[list[str], str, list[str]]:
+    """Return (title_hashtags, description_hashtags, extra_video_tags).
+
+    Rules:
+    - Always includes #calicutuniversity.
+    - Daily News (6 scheduled IST slots) always includes #fyugp (plus #3YearDegree / #PG when present).
+    - Non-daily videos include #fyugp, #3YearDegree, and/or #PG based on actual content.
+    """
+    low = (combined_text or "").lower()
+    is_fyugp = is_daily or bool(re.search(r"(fyugp|4[\s\-]*വർഷ|4[\s\-]*year|four[\s\-]*year)", low))
+    is_3yr = bool(
+        re.search(
+            r"(3[\s\-]*വർഷ|3[\s\-]*year|three[\s\-]*year|cbcss|\bb\.?\s*com\b|\bb\.?\s*sc\b|"
+            r"\bbba\b|\bbca\b|\bba\b|\bug\b|യുജി|ഡിഗ്രി|ബിരുദ(?!ാനന്തര))",
+            low,
+        )
+    )
+    is_pg = bool(
+        re.search(
+            r"(\bpg\b|\bma\b|\bm\.?\s*sc\b|\bm\.?\s*com\b|\bmba\b|\bmca\b|\bllm\b|"
+            r"\bb\.?\s*ed\b|entrance|പിജി|എൻട്രൻസ്|ബിരുദാനന്തര)",
+            low,
+        )
+    )
+
+    title_tags = ["#calicutuniversity"]
+    extra_tags: list[str] = []
+    if is_fyugp:
+        title_tags.append("#fyugp")
+        extra_tags.append("FYUGP")
+    if is_3yr:
+        title_tags.append("#3YearDegree")
+        extra_tags.append("3 Year Degree")
+    if is_pg:
+        title_tags.append("#PG")
+        extra_tags.append("PG Calicut University")
+
+    desc_list = list(title_tags)
+    desc_list.extend(["#CalicutUniversityNews", "#CalicutUniversityUpdates"])
+    if any(k in low for k in ("result", "റിസൾട്ട്", "ഫലം")):
+        desc_list.append("#CUResults")
+    if any(k in low for k in ("timetable", "time table", "ടൈംടേബിൾ", "exam", "പരീക്ഷ")):
+        desc_list.append("#CUExams")
+    if any(k in low for k in ("cdoe", "sde", "distance")):
+        desc_list.append("#CDOE")
+    desc_list.extend(["#PareekshaBhavan", "#TrollCalicutUniversity", "#KeralaStudents"])
+    return title_tags, " ".join(dict.fromkeys(desc_list)), extra_tags
+
+
 def _maybe_render_and_upload_youtube(
     pack_dir: Path,
     mode: str,
@@ -671,35 +720,31 @@ def _maybe_render_and_upload_youtube(
         s = re.sub(r"\n{3,}", "\n\n", s)
         return s.strip()
 
+    combined_low = " ".join(it["title"] for it in items[:10]).lower()
+    title_tags, hashtags, extra_tags = _build_yt_hashtags(combined_low, is_daily=is_daily)
+
     first_raw = _clean_md(items[0]["title"]).splitlines()[0].strip()
-    if len(first_raw) > 70:
-        first_short = first_raw[:70].rsplit(" ", 1)[0].strip(" ,:-….")
+    if len(first_raw) > 64:
+        first_short = first_raw[:64].rsplit(" ", 1)[0].strip(" ,:-….")
     else:
         first_short = first_raw
 
     if is_daily:
-        title = f"Calicut University News ({slot_tag}{label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്"
+        base_title = f"Calicut University Daily News ({slot_tag}{label_date})"
     else:
-        title = (
-            f"{first_short} | Calicut University"
+        base_title = (
+            first_short
             if len(items) == 1 and first_short
             else f"Calicut University Latest {len(items)} Updates ({label_date}) | TCU"
         )
-        if len(title) > 98:
-            title = title[:98].rsplit(" ", 1)[0].strip(" ,:-|")
-
-    combined_low = " ".join(it["title"] for it in items[:5]).lower()
-    hash_list = ["#CalicutUniversity", "#CalicutUniversityNews", "#CalicutUniversityUpdates"]
-    if any(k in combined_low for k in ("result", "റിസൾട്ട്", "ഫലം")):
-        hash_list.append("#CUResults")
-    if any(k in combined_low for k in ("timetable", "time table", "ടൈംടേബിൾ", "exam", "പരീക്ഷ")):
-        hash_list.append("#CUExams")
-    if any(k in combined_low for k in ("fyugp", "4-വർഷ", "4 year")):
-        hash_list.append("#FYUGP")
-    if any(k in combined_low for k in ("cdoe", "sde", "distance")):
-        hash_list.append("#CDOE")
-    hash_list.extend(["#PareekshaBhavan", "#TrollCalicutUniversity", "#KeralaStudents"])
-    hashtags = " ".join(dict.fromkeys(hash_list))
+    # Append exact program hashtags (#calicutuniversity + #fyugp/#3YearDegree/#PG) when space permits
+    suffix = " " + " ".join(title_tags)
+    if len(base_title) + len(suffix) <= 98:
+        title = base_title + suffix
+    elif len(base_title) + len(" #calicutuniversity") <= 98:
+        title = base_title + " #calicutuniversity"
+    else:
+        title = base_title[:98].rsplit(" ", 1)[0].strip(" ,:-|")
 
     if len(items) == 1:
         body_block = _clean_md(items[0]["title"])
@@ -721,12 +766,13 @@ def _maybe_render_and_upload_youtube(
         "• PG / Entrance: https://t.me/UG_PG_Entrance_Assistance_TCU\n\n"
         f"{hashtags}"
     )
-    tags = [
+    tags = list(dict.fromkeys([
         "Calicut University", "Calicut University Daily News", "Calicut University News Today",
         "Calicut University Updates", "Calicut University Results", "Calicut University Exam",
-        "FYUGP", "CDOE Calicut University", "UOC News", "Pareeksha Bhavan",
+        *extra_tags,
+        "CDOE Calicut University", "UOC News", "Pareeksha Bhavan",
         "Troll Calicut University", "TCU", "കാലിക്കറ്റ് സർവകലാശാല",
-    ]
+    ]))
     try:
         res = upload_video_to_youtube(
             video_path=mp4_path,
