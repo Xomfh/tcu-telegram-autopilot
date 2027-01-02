@@ -44,6 +44,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -133,10 +135,10 @@ jobs:
       - name: Commit public images and seen state
         if: github.event.inputs.trial_test_now != 'true' && (steps.check.outputs.has_updates == 'true' || steps.check.outputs.has_custom == 'true')
         run: |
-          if [ -n "$(git status --porcelain state/seen.json state/custom_queue.json published_images/ 2>/dev/null)" ]; then
+          if [ -n "$(git status --porcelain state/seen.json state/custom_queue.json state/custom_processed.json published_images/ 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            for p in state/seen.json state/custom_queue.json published_images/; do
+            for p in state/seen.json state/custom_queue.json state/custom_processed.json published_images/; do
               [ -e "$p" ] && git add "$p"
             done
             if ! git diff --cached --quiet; then

@@ -46,6 +46,7 @@ from youtube_news_pack import (
 
 ROOT = Path(__file__).resolve().parent
 QUEUE_FILE = ROOT / "state" / "custom_queue.json"
+PROCESSED_FILE = ROOT / "state" / "custom_processed.json"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -63,6 +64,25 @@ def save_queue(items: list[dict[str, Any]]) -> None:
     QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
     QUEUE_FILE.write_text(
         json.dumps(items, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_processed_ids() -> list[str]:
+    if not PROCESSED_FILE.exists():
+        return []
+    try:
+        data = json.loads(PROCESSED_FILE.read_text(encoding="utf-8"))
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_processed_ids(ids: list[str], keep_last: int = 200) -> None:
+    PROCESSED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    deduped = list(dict.fromkeys(str(x) for x in ids if x is not None and str(x).strip()))
+    PROCESSED_FILE.write_text(
+        json.dumps(deduped[-keep_last:], indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -257,7 +277,13 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
     today_str = now_ist.strftime("%Y-%m-%d")
     raw_text = (entry.get("text") or "").strip()
     photo_file_id = (entry.get("photo_file_id") or "").strip()
-    platforms = normalize_platforms(entry.get("platforms"))
+    raw_platforms = entry.get("platforms")
+    defensive_cmd = parse_owner_post_command(raw_text, "", bool(photo_file_id)) if raw_text else None
+    if defensive_cmd is not None and re.match(r"^(?:/post|post(?:\s+[a-z,+/\s]+)?\s*:)", raw_text, flags=re.IGNORECASE):
+        raw_text = defensive_cmd["text"]
+        if not raw_platforms:
+            raw_platforms = defensive_cmd["platforms"]
+    platforms = normalize_platforms(raw_platforms)
     want_tg = "tg" in platforms
     want_ig = "ig" in platforms
     want_yt = "yt" in platforms
@@ -381,9 +407,13 @@ def main() -> int:
     args = ap.parse_args()
 
     queue = load_queue()
+    processed_ids = load_processed_ids()
+    processed_set = set(processed_ids)
+
     if args.has_pending:
-        has = bool(queue)
-        print(f"Custom queue pending items: {len(queue)}")
+        pending = [item for item in queue if str(item.get("msg_id") or "").strip() not in processed_set or not str(item.get("msg_id") or "").strip()]
+        has = bool(pending)
+        print(f"Custom queue pending items: {len(pending)} (total in file: {len(queue)})")
         gh_out = os.environ.get("GITHUB_OUTPUT")
         if gh_out:
             with open(gh_out, "a", encoding="utf-8") as gf:
@@ -401,14 +431,23 @@ def main() -> int:
 
     remaining: list[dict[str, Any]] = []
     for item in queue:
+        mid = str(item.get("msg_id") or "").strip()
+        if mid and mid in processed_set:
+            print(f"[INFO] Skipping already-processed custom post msg_id={mid}")
+            continue
         try:
             ok = process_item(item, token, owner_chat_id)
-            if not ok:
+            if ok:
+                if mid:
+                    processed_ids.append(mid)
+                    processed_set.add(mid)
+            else:
                 remaining.append(item)
         except Exception as exc:
             print(f"[WARN] Custom post processing error ({type(exc).__name__}: {exc})")
             remaining.append(item)
 
+    save_processed_ids(processed_ids)
     save_queue(remaining)
     print(f"[INFO] Custom queue processed. Remaining: {len(remaining)}")
     return 0
