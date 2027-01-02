@@ -378,7 +378,7 @@ def _send_material_response(
 
 def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int = 20) -> int:
     offset = int(state.get("tg_offset", 0))
-    params: dict[str, Any] = {"timeout": 0, "allowed_updates": json.dumps(["message", "channel_post"])}
+    params: dict[str, Any] = {"timeout": 0, "allowed_updates": json.dumps(["message", "channel_post", "callback_query"])}
     if offset > 0:
         params["offset"] = offset + 1
 
@@ -412,6 +412,18 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         uid = int(u.get("update_id", 0))
         if uid > max_uid:
             max_uid = uid
+
+        # Handle interactive /notes inline keyboard button taps
+        cb = u.get("callback_query") or {}
+        if cb and str(cb.get("data", "")).startswith("mat_"):
+            if count < max_replies:
+                from study_assistant import handle_materials_callback
+
+                sent_cb = handle_materials_callback(token, cb)
+                if sent_cb > 0:
+                    count += 1
+                    print(f"[INFO] Handled /notes callback_query ({cb.get('data', '')}, sent={sent_cb})")
+            continue
 
         # Support auto-indexing PDFs posted in an optional private Telegram Storage Channel
         ch_post = u.get("channel_post") or {}
@@ -464,6 +476,11 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
                     "2) PDF Study Material Vault (Telegram Free Storage):\n"
                     "   • ഏതെങ്കിലും PDF (ക്യാപ്ഷനിൽ ഉദാ: MBA 3rd Sem Exam Capsule) ഇവിടെ അയച്ചാൽ അത് സേവ് ചെയ്യും.\n"
                     "   • /materials — സേവ് ചെയ്ത PDF-കളുടെ പട്ടിക കാണാൻ.\n\n"
+                    "3) Student Study Bot Commands (DM & Groups):\n"
+                    "   • /notes — Sem 1–6 PDF മെനു\n"
+                    "   • /quiz [1-5] <topic> | /mcq [1-5] <topic>\n"
+                    "   • /answer <doubt> | /plan <course / days>\n"
+                    "   • /studyhelp — വിദ്യാർത്ഥികൾക്കുള്ള കമാൻഡ് മെനു\n\n"
                     "വിദ്യാർത്ഥികൾ ചോദിക്കുമ്പോൾ ഈ PDF-കളും സംഗ്രഹവും ഞാൻ ഓട്ടോമാറ്റിക്കായി അയച്ചുകൊടുക്കും!"
                 )
                 try:
@@ -580,6 +597,117 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         text = raw_text
         if not text:
             continue
+
+        # Route interactive student study-assistant commands (DM & groups; strips optional @botusername)
+        cmd_match = re.match(r"^/([a-zA-Z]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$", text, flags=re.DOTALL)
+        if cmd_match and count < max_replies:
+            cmd = cmd_match.group(1).lower()
+            cmd_arg = (cmd_match.group(2) or "").strip()
+            if cmd in ("studyhelp", "help"):
+                from study_assistant import student_help_text
+
+                try:
+                    sr = requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": student_help_text(),
+                            "parse_mode": "HTML",
+                            "reply_to_message_id": msg_id,
+                            "disable_web_page_preview": True,
+                        },
+                        timeout=15,
+                    )
+                    if sr.status_code == 200 and sr.json().get("ok"):
+                        count += 1
+                        print(f"[INFO] Sent /studyhelp menu to Telegram {chat_type}")
+                except Exception as exc:
+                    print(f"[WARN] Telegram /studyhelp error: {type(exc).__name__}")
+                continue
+
+            if cmd == "notes":
+                from study_assistant import send_notes_menu
+
+                if send_notes_menu(token, chat_id, reply_to_msg_id=msg_id):
+                    count += 1
+                    print(f"[INFO] Sent /notes inline menu to Telegram {chat_type}")
+                continue
+
+            if cmd in ("quiz", "mcq"):
+                from study_assistant import send_quiz_polls
+
+                default_n = 3 if chat_type == "private" else 1
+                n_polls = default_n
+                topic = cmd_arg
+                num_match = re.match(r"^([1-5])\s+(.+)$", cmd_arg, flags=re.DOTALL)
+                if num_match:
+                    n_polls = int(num_match.group(1))
+                    topic = num_match.group(2).strip()
+                if not topic:
+                    try:
+                        requests.post(
+                            f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={
+                                "chat_id": chat_id,
+                                "text": "ഉദാഹരണം: <code>/quiz Operating System</code> അല്ലെങ്കിൽ <code>/quiz 3 DBMS</code> എന്ന് അയക്കൂ!",
+                                "parse_mode": "HTML",
+                                "reply_to_message_id": msg_id,
+                            },
+                            timeout=15,
+                        )
+                        count += 1
+                    except Exception:
+                        pass
+                    continue
+                sent_q = send_quiz_polls(token, chat_id, topic, count=n_polls, reply_to_msg_id=msg_id)
+                if sent_q > 0:
+                    count += 1
+                    print(f"[INFO] Sent {sent_q} /{cmd} poll(s) to Telegram {chat_type}")
+                continue
+
+            if cmd == "answer":
+                from study_assistant import generate_syllabus_answer
+
+                ans_html = generate_syllabus_answer(cmd_arg)
+                try:
+                    sr = requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": ans_html[:4000],
+                            "parse_mode": "HTML",
+                            "reply_to_message_id": msg_id,
+                        },
+                        timeout=20,
+                    )
+                    if sr.status_code == 200 and sr.json().get("ok"):
+                        count += 1
+                        print(f"[INFO] Replied to /answer in Telegram {chat_type}")
+                except Exception as exc:
+                    print(f"[WARN] Telegram /answer error: {type(exc).__name__}")
+                continue
+
+            if cmd == "plan":
+                from study_assistant import generate_study_plan
+
+                plan_html = generate_study_plan(cmd_arg)
+                try:
+                    sr = requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": plan_html[:4000],
+                            "parse_mode": "HTML",
+                            "reply_to_message_id": msg_id,
+                        },
+                        timeout=20,
+                    )
+                    if sr.status_code == 200 and sr.json().get("ok"):
+                        count += 1
+                        print(f"[INFO] Replied to /plan in Telegram {chat_type}")
+                except Exception as exc:
+                    print(f"[WARN] Telegram /plan error: {type(exc).__name__}")
+                continue
 
         # Try Telegram PDF Vault / official *.uoc.ac.in PDF auto-fetch & summary first!
         if count < max_replies and (chat_type == "private" or looks_like_question(text)):
