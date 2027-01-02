@@ -458,7 +458,7 @@ async function sendQuizPolls(env, chatId, topic, count, replyToId) {
 }
 
 async function queueOwnerCustomPost(env, entry) {
-  if (!env.GITHUB_PAT) return false;
+  if (!env.GITHUB_PAT) return { queued: false, dispatched: false };
   const apiBase = `https://api.github.com/repos/${GH_REPO}/contents/state/custom_queue.json`;
   const headers = {
     Authorization: `Bearer ${env.GITHUB_PAT}`,
@@ -488,7 +488,22 @@ async function queueOwnerCustomPost(env, entry) {
       ...(sha ? { sha } : {}),
     }),
   });
-  return putRes.ok;
+  if (!putRes.ok) {
+    return { queued: false, dispatched: false };
+  }
+  let dispatched = false;
+  try {
+    const dispRes = await fetch(
+      `https://api.github.com/repos/${GH_REPO}/actions/workflows/tcu_telegram_autopilot.yml/dispatches`,
+      {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: "main" }),
+      }
+    );
+    dispatched = dispRes.status === 204 || dispRes.ok;
+  } catch {}
+  return { queued: true, dispatched };
 }
 
 async function handleUpdate(env, update) {
@@ -537,7 +552,7 @@ async function handleUpdate(env, update) {
     }
     const postMatch = rawText.match(/^(?:\/post|post\s*:)\s*(.+)/is);
     if ((msg.photo && msg.photo.length) || postMatch) {
-      const ok = await queueOwnerCustomPost(env, {
+      const res = await queueOwnerCustomPost(env, {
         msg_id: msgId,
         text: postMatch ? postMatch[1].trim() : rawCaption,
         photo_file_id: msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : "",
@@ -545,9 +560,11 @@ async function handleUpdate(env, update) {
       await tgCall(token, "sendMessage", {
         chat_id: chatId,
         reply_to_message_id: msgId,
-        text: ok
-          ? "✅ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു! അടുത്ത ഓട്ടോപൈലറ്റ് റണ്ണിൽ TG + IG + YT-ലേക്ക് പബ്ലിഷ് ആകും."
-          : "ℹ️ ഓട്ടോ-ക്യൂ ഓൺ ആക്കാൻ Cloudflare Worker-ൽ GITHUB_PAT (repo+workflow) സീക്രട്ട് കൂടി ചേർക്കൂ.",
+        text: res.queued && res.dispatched
+          ? "🚀 സ്വീകരിച്ചു! ഉടൻ തന്നെ Telegram, Instagram (Feed & Trial Reel), 16:9 YouTube എന്നിവയിലേക്ക് പബ്ലിഷിംഗ് തുടങ്ങി!"
+          : res.queued
+            ? "✅ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു! അടുത്ത ഓട്ടോപൈലറ്റ് റണ്ണിൽ (≤15 മിനിറ്റ്) TG + IG + YT-ലേക്ക് പബ്ലിഷ് ആകും."
+            : "ℹ️ ഓട്ടോ-പബ്ലിഷ് ഓൺ ആക്കാൻ Cloudflare Worker-ൽ GITHUB_PAT (repo+workflow) സീക്രട്ട് കൂടി ചേർക്കൂ.",
       });
       return;
     }
@@ -772,7 +789,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
-          version: "2.2",
+          version: "2.3",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
