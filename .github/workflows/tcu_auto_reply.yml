@@ -34,22 +34,23 @@ jobs:
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MATERIALS_CHANNEL: ${{ secrets.TELEGRAM_MATERIALS_CHANNEL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: python auto_reply.py
 
-      - name: Commit replied & custom queue state
+      - name: Commit replied, materials & custom queue state
         run: |
-          if [ -n "$(git status --porcelain state/replied.json state/custom_queue.json 2>/dev/null)" ]; then
+          if [ -n "$(git status --porcelain state/replied.json state/custom_queue.json state/materials.json 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            for f in state/replied.json state/custom_queue.json; do
+            for f in state/replied.json state/custom_queue.json state/materials.json; do
               [ -f "$f" ] && git add "$f"
             done
             if ! git diff --cached --quiet; then
-              git commit -m "chore: update auto-reply and custom post queue state"
+              git commit -m "chore: update auto-reply, materials vault and custom queue state"
               git pull --rebase -X theirs origin main
               git push
             fi

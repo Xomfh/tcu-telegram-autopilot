@@ -33,9 +33,10 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"(study\s*material|notes?|question\s*paper|prev(?:ious)?\s*(?:year|qp)|"
-            r"\bqp\b|syllabus|group\s*link|whatsapp|telegram\s*group|"
+            r"\bqp\b|\bpyq\b|capsule|short\s*note|handwritten|module\s*\d|"
+            r"syllabus|group\s*link|whatsapp|telegram\s*group|"
             r"study\s*group|material|text\s*book|guide|pdf\s*venam|join\s*group|"
-            r"നോട്ട്|സ്റ്റഡി|മെറ്റീരിയൽ|സിലബസ്|ചോദ്യപേപ്പർ|ഗ്രൂപ്പ്|വാട്സാപ്പ്|വാട്ട്സാപ്പ്|ലിങ്ക്\s*താ)",
+            r"നോട്ട്|നോട്സ്|ക്യാപ്സൂൾ|സ്റ്റഡി|മെറ്റീരിയൽ|സിലബസ്|ചോദ്യപേപ്പർ|ഗ്രൂപ്പ്|വാട്സാപ്പ്|വാട്ട്സാപ്പ്|ലിങ്ക്\s*താ)",
             re.IGNORECASE,
         ),
         STUDY_GROUP_MSG,

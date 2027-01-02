@@ -282,9 +282,103 @@ def handle_instagram_dms(
     return count
 
 
+def _send_material_response(
+    token: str,
+    chat_id: int | str,
+    msg_id: int | None,
+    query_text: str,
+) -> bool:
+    """If query asks for a PDF/study material, send stored Telegram PDF(s) or fetch official *.uoc.ac.in PDF + summary."""
+    from materials_db import (
+        add_material,
+        download_official_pdf,
+        find_matching_materials,
+        find_official_uoc_pdf,
+        wants_material,
+    )
+
+    if not wants_material(query_text):
+        return False
+
+    # 1) Check already-stored Telegram PDF vault first (instant & zero bandwidth!)
+    matches = find_matching_materials(query_text, max_results=3)
+    if matches:
+        sent_any = False
+        for m in matches:
+            cap_lines = [f"📄 {m.get('caption') or m.get('file_name') or 'Study Material'}"]
+            if m.get("summary"):
+                cap_lines.append(f"\n📝 സംഗ്രഹം:\n{m['summary']}")
+            cap_lines.append("\n📚 കൂടുതൽ മെറ്റീരിയൽസ്: https://linktr.ee/troll_calicut_university")
+            cap = "\n".join(cap_lines)[:1000]
+            try:
+                sr = requests.post(
+                    f"https://api.telegram.org/bot{token}/sendDocument",
+                    json={
+                        "chat_id": chat_id,
+                        "document": m["file_id"],
+                        "caption": cap,
+                        "reply_to_message_id": msg_id,
+                    },
+                    timeout=25,
+                )
+                if sr.status_code == 200 and sr.json().get("ok"):
+                    sent_any = True
+                    print(f"[INFO] Sent stored Telegram PDF: {m.get('file_name', 'doc')}")
+                    time.sleep(0.4)
+            except Exception as exc:
+                print(f"[WARN] sendDocument (cached) error: {type(exc).__name__}")
+        return sent_any
+
+    # 2) Not yet stored -> check live official *.uoc.ac.in portal PDFs, download, summarize & cache file_id forever!
+    official = find_official_uoc_pdf(query_text)
+    if not official:
+        return False
+
+    pdf_path, summary = download_official_pdf(official["url"], official["title"])
+    if not pdf_path or not pdf_path.exists():
+        return False
+
+    cap_lines = [f"📄 {official['title'][:220]}"]
+    if summary:
+        cap_lines.append(f"\n📝 സംഗ്രഹം:\n{summary}")
+    cap_lines.append(f"\n🔗 ഔദ്യോഗിക ഉറവിടം: {official['source']}")
+    cap = "\n".join(cap_lines)[:1000]
+
+    try:
+        with pdf_path.open("rb") as fh:
+            sr = requests.post(
+                f"https://api.telegram.org/bot{token}/sendDocument",
+                data={
+                    "chat_id": str(chat_id),
+                    "caption": cap,
+                    "reply_to_message_id": str(msg_id or ""),
+                },
+                files={"document": (pdf_path.name, fh, "application/pdf")},
+                timeout=45,
+            )
+        pdf_path.unlink(missing_ok=True)
+        payload = sr.json() if sr.status_code == 200 else {}
+        doc = (payload.get("result") or {}).get("document") or {}
+        if payload.get("ok") and doc.get("file_id"):
+            add_material(
+                file_id=doc["file_id"],
+                file_unique_id=doc.get("file_unique_id", ""),
+                file_name=doc.get("file_name") or pdf_path.name,
+                caption=official["title"],
+                summary=summary,
+                source_url=official["url"],
+            )
+            print(f"[INFO] Fetched, summarized & saved official UoC PDF to Telegram vault: {official['title'][:80]}")
+            return True
+    except Exception as exc:
+        pdf_path.unlink(missing_ok=True)
+        print(f"[WARN] Official PDF send/cache error: {type(exc).__name__}")
+    return False
+
+
 def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int = 20) -> int:
     offset = int(state.get("tg_offset", 0))
-    params: dict[str, Any] = {"timeout": 0, "allowed_updates": json.dumps(["message"])}
+    params: dict[str, Any] = {"timeout": 0, "allowed_updates": json.dumps(["message", "channel_post"])}
     if offset > 0:
         params["offset"] = offset + 1
 
@@ -309,12 +403,40 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         print(f"[INFO] Initialized Telegram reply offset at {newest_id} (skipped old backlog).")
         return 0
 
+    owner_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    materials_channel = os.environ.get("TELEGRAM_MATERIALS_CHANNEL", "").strip()
+
     count = 0
     max_uid = offset
     for u in updates:
         uid = int(u.get("update_id", 0))
         if uid > max_uid:
             max_uid = uid
+
+        # Support auto-indexing PDFs posted in an optional private Telegram Storage Channel
+        ch_post = u.get("channel_post") or {}
+        if ch_post and ch_post.get("document"):
+            ch_chat = ch_post.get("chat") or {}
+            ch_id_str = str(ch_chat.get("id", ""))
+            ch_uname = f"@{ch_chat.get('username')}" if ch_chat.get("username") else ""
+            if materials_channel and ch_id_str != materials_channel and ch_uname.lower() != materials_channel.lower():
+                continue
+            if not materials_channel:
+                continue
+            doc = ch_post["document"]
+            cap = (ch_post.get("caption") or "").strip()
+            from materials_db import add_material
+
+            added, rec = add_material(
+                file_id=doc.get("file_id", ""),
+                file_unique_id=doc.get("file_unique_id", ""),
+                file_name=doc.get("file_name") or "document.pdf",
+                caption=cap,
+            )
+            if added:
+                print(f"[INFO] Indexed channel PDF into materials vault: {rec.get('caption', '')[:60]}")
+            continue
+
         msg = u.get("message") or {}
         if not msg or (msg.get("from") or {}).get("is_bot"):
             continue
@@ -325,26 +447,93 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         if not chat_id:
             continue
 
-        owner_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
         raw_text = (msg.get("text") or "").strip()
         raw_caption = (msg.get("caption") or "").strip()
         photos = msg.get("photo") or []
+        doc = msg.get("document") or None
         is_owner_dm = bool(owner_chat_id and chat_type == "private" and str(chat_id) == owner_chat_id)
 
         if is_owner_dm:
             low_t = raw_text.lower()
             if low_t in ("/posthelp", "/help"):
                 help_msg = (
-                    "📤 Custom Auto-Post (Telegram + Instagram Post & Trial Reel + YouTube 16:9):\n\n"
-                    "1) പോസ്റ്റർ ആയി പബ്ലിഷ് ചെയ്യാൻ: ഏതെങ്കിലും ഫോട്ടോ (ആവശ്യമെങ്കിൽ ക്യാപ്ഷൻ സഹിതം) ഇവിടെ അയക്കുക.\n"
-                    "2) വാർത്താ ടെക്സ്റ്റ് ആയി പബ്ലിഷ് ചെയ്യാൻ: ഇങ്ങനെ അയക്കുക:\n"
-                    "/post നിങ്ങളുടെ വാർത്തയും ലിങ്കും ഇവിടെ\n\n"
-                    "അടുത്ത ഓട്ടോമാറ്റിക് റണ്ണിൽ (≤15 മിനിറ്റ്) എല്ലാ പ്ലാറ്റ്ഫോമിലും പോസ്റ്റ് ആകും!"
+                    "📤 Owner Tools (TCU Bot DM):\n\n"
+                    "1) Custom Auto-Post (TG + IG Post & Trial Reel + YT 16:9):\n"
+                    "   • ഫോട്ടോ അയക്കുക, അല്ലെങ്കിൽ\n"
+                    "   • /post നിങ്ങളുടെ വാർത്തയും ലിങ്കും\n\n"
+                    "2) PDF Study Material Vault (Telegram Free Storage):\n"
+                    "   • ഏതെങ്കിലും PDF (ക്യാപ്ഷനിൽ ഉദാ: MBA 3rd Sem Exam Capsule) ഇവിടെ അയച്ചാൽ അത് സേവ് ചെയ്യും.\n"
+                    "   • /materials — സേവ് ചെയ്ത PDF-കളുടെ പട്ടിക കാണാൻ.\n\n"
+                    "വിദ്യാർത്ഥികൾ ചോദിക്കുമ്പോൾ ഈ PDF-കളും സംഗ്രഹവും ഞാൻ ഓട്ടോമാറ്റിക്കായി അയച്ചുകൊടുക്കും!"
                 )
                 try:
                     requests.post(
                         f"https://api.telegram.org/bot{token}/sendMessage",
                         json={"chat_id": chat_id, "text": help_msg, "reply_to_message_id": msg_id},
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+                continue
+
+            if low_t == "/materials":
+                from materials_db import load_materials
+
+                mats = load_materials()
+                if not mats:
+                    m_msg = "📚 ഇതുവരെ PDF-കൾ ഒന്നും സേവ് ചെയ്തിട്ടില്ല.\nഏതെങ്കിലും PDF (ക്യാപ്ഷൻ സഹിതം) ഇവിടെ അയച്ചാൽ ഉടൻ സേവ് ചെയ്യാം!"
+                else:
+                    lines = [f"📚 സേവ് ചെയ്ത PDF-കൾ: {len(mats)} എണ്ണം (അവസാനത്തേത്):"]
+                    for idx, m in enumerate(mats[-10:], start=1):
+                        lines.append(f"{idx}. {m.get('caption') or m.get('file_name')}")
+                    m_msg = "\n".join(lines)[:3800]
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={"chat_id": chat_id, "text": m_msg, "reply_to_message_id": msg_id},
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+                continue
+
+            # Owner drops a PDF/document -> save permanent Telegram file_id + Gemini summary!
+            if doc and doc.get("file_id"):
+                from materials_db import add_material, summarize_pdf_malayalam
+
+                summary = ""
+                try:
+                    gf = requests.get(
+                        f"https://api.telegram.org/bot{token}/getFile",
+                        params={"file_id": doc["file_id"]},
+                        timeout=15,
+                    ).json()
+                    fp = (gf.get("result") or {}).get("file_path")
+                    fsize = int(doc.get("file_size") or 0)
+                    if gf.get("ok") and fp and fsize <= 4 * 1024 * 1024:
+                        pdf_bytes = requests.get(f"https://api.telegram.org/file/bot{token}/{fp}", timeout=25).content
+                        summary = summarize_pdf_malayalam(pdf_bytes, raw_caption or doc.get("file_name") or "")
+                except Exception:
+                    summary = ""
+
+                added, rec = add_material(
+                    file_id=doc["file_id"],
+                    file_unique_id=doc.get("file_unique_id", ""),
+                    file_name=doc.get("file_name") or "document.pdf",
+                    caption=raw_caption,
+                    summary=summary,
+                )
+                print(f"[INFO] Owner PDF {'saved' if added else 'updated'} in vault: {rec.get('caption', '')[:60]}")
+                confirm = (
+                    f"📚 PDF Telegram Vault-ൽ സേവ് ചെയ്തു!\n"
+                    f"• പേര്: {rec.get('caption')}\n"
+                    + (f"• സംഗ്രഹം: {summary}\n" if summary else "")
+                    + "\nഇനി വിദ്യാർത്ഥികൾ ഇത് ചോദിക്കുമ്പോൾ ഈ PDF-ഉം സംഗ്രഹവും ഞാൻ ഓട്ടോമാറ്റിക്കായി അയച്ചുകൊടുക്കും!"
+                )
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={"chat_id": chat_id, "text": confirm[:3800], "reply_to_message_id": msg_id},
                         timeout=15,
                     )
                 except Exception:
@@ -391,6 +580,12 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         text = raw_text
         if not text:
             continue
+
+        # Try Telegram PDF Vault / official *.uoc.ac.in PDF auto-fetch & summary first!
+        if count < max_replies and (chat_type == "private" or looks_like_question(text)):
+            if _send_material_response(token, chat_id, msg_id, text):
+                count += 1
+                continue
 
         if chat_type == "private":
             reply = generate_reply(text, force=True)
