@@ -193,13 +193,74 @@ function extractGeminiText(json) {
   return textParts.join("").trim();
 }
 
+const MEMORY_MAX_TURNS = 6; // 3 user+model pairs
+const MEMORY_TTL_MS = 30 * 60 * 1000; // 30 minutes retention
+const MEMORY_FOLLOWUP_MS = 15 * 60 * 1000; // 15 minutes active follow-up window in groups
+const memFallback = new Map();
+
+async function loadUserMemory(env, key) {
+  if (!key) return { turns: [], active: false, ts: 0 };
+  const now = Date.now();
+  let rec = null;
+  if (env.CHAT_MEMORY && typeof env.CHAT_MEMORY.get === "function") {
+    try {
+      rec = await env.CHAT_MEMORY.get(`u:${key}`, "json");
+    } catch {}
+  }
+  if (!rec) {
+    rec = memFallback.get(key) || null;
+  }
+  if (!rec || !Array.isArray(rec.turns) || now - (rec.ts || 0) > MEMORY_TTL_MS) {
+    return { turns: [], active: false, ts: 0 };
+  }
+  return {
+    turns: rec.turns.slice(-MEMORY_MAX_TURNS),
+    active: now - (rec.ts || 0) <= MEMORY_FOLLOWUP_MS,
+    ts: rec.ts || 0,
+  };
+}
+
+async function saveUserMemory(env, key, turns) {
+  if (!key) return;
+  const rec = { ts: Date.now(), turns: turns.slice(-MEMORY_MAX_TURNS) };
+  memFallback.set(key, rec);
+  if (memFallback.size > 300) {
+    const oldest = memFallback.keys().next().value;
+    if (oldest) memFallback.delete(oldest);
+  }
+  if (env.CHAT_MEMORY && typeof env.CHAT_MEMORY.put === "function") {
+    try {
+      await env.CHAT_MEMORY.put(`u:${key}`, JSON.stringify(rec), {
+        expirationTtl: Math.floor(MEMORY_TTL_MS / 1000),
+      });
+    } catch {}
+  }
+}
+
+async function clearUserMemory(env, key) {
+  if (!key) return;
+  memFallback.delete(key);
+  if (env.CHAT_MEMORY && typeof env.CHAT_MEMORY.delete === "function") {
+    try {
+      await env.CHAT_MEMORY.delete(`u:${key}`);
+    } catch {}
+  }
+}
+
 async function callGemini(
   apiKey,
   prompt,
-  { systemPrompt = "", maxTokens = 1200, temperature = 0.3, jsonMode = false } = {}
+  { systemPrompt = "", maxTokens = 1200, temperature = 0.3, jsonMode = false, history = [] } = {}
 ) {
   if (!apiKey) return null;
   const models = await getGeminiModels(apiKey);
+  const contents = [];
+  for (const t of history || []) {
+    if ((t.role === "user" || t.role === "model") && typeof t.text === "string" && t.text.trim()) {
+      contents.push({ role: t.role, parts: [{ text: t.text.slice(0, 1200) }] });
+    }
+  }
+  contents.push({ role: "user", parts: [{ text: prompt }] });
 
   for (const model of models.slice(0, 3)) {
     // Try disabling hidden thinking tokens first (prevents truncated 3-word replies on Flash 2.5/3!),
@@ -213,7 +274,7 @@ async function callGemini(
       }
 
       const body = {
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        contents,
         generationConfig: genCfg,
       };
       if (systemPrompt) {
@@ -601,10 +662,28 @@ async function handleUpdate(env, update) {
       });
       return;
     }
+    if (cmd === "reset" || cmd === "clear") {
+      const uid = msg?.from?.id;
+      if (uid) await clearUserMemory(env, `${chatId}:${uid}`);
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        reply_to_message_id: msgId,
+        text: "🔄 നിങ്ങളുടെ മുൻ സംഭാഷണം ക്ലിയർ ചെയ്തു — പുതിയ ചോദ്യം ചോദിക്കാം!",
+      });
+      return;
+    }
   }
 
-  // Group filter: only answer questions/study-material requests
-  if (chatType !== "private" && !QUESTION_RE.test(queryText) && !MATERIALS_RE.test(queryText)) {
+  // Per-user isolated conversation memory (User A, B, C in the same group NEVER mix!)
+  const userId = msg?.from?.id;
+  const memKey = userId ? `${chatId}:${userId}` : "";
+  const mem = await loadUserMemory(env, memKey);
+  const replyMsg = msg.reply_to_message;
+  const isReplyToBot = Boolean(replyMsg?.from?.is_bot && (replyMsg?.text || replyMsg?.caption));
+  const isFollowUp = Boolean(mem.active) || isReplyToBot;
+
+  // Group filter: answer questions, study-material requests, OR follow-ups from this user's own active chat!
+  if (chatType !== "private" && !QUESTION_RE.test(queryText) && !MATERIALS_RE.test(queryText) && !isFollowUp) {
     return;
   }
 
@@ -614,26 +693,40 @@ async function handleUpdate(env, update) {
     return;
   }
 
-  // Fetch matching/latest TCU YouTube video link to attach cleanly
-  const yt = await getYoutubeVideoLink(queryText);
+  // Build clean per-user multi-turn history
+  const history = [...mem.turns];
+  if (history.length === 0 && isReplyToBot) {
+    const botPrev = String(replyMsg.text || replyMsg.caption || "").slice(0, 1000);
+    if (botPrev) {
+      history.push({ role: "model", text: botPrev });
+    }
+  }
 
-  // Full natural Gemini reply — handles both clear questions AND unclear/gibberish messages gracefully!
+  // Match YouTube video using combined user context (e.g. "2020 update" + "BCom")
+  const combinedQuery = [
+    ...history.filter((t) => t.role === "user").slice(-2).map((t) => t.text),
+    queryText,
+  ].join(" ");
+  const yt = await getYoutubeVideoLink(combinedQuery);
+
+  // Full natural Gemini reply — handles multi-turn follow-ups AND unclear/gibberish messages gracefully!
   const systemPrompt =
     "You are the friendly, knowledgeable Telegram assistant for 'Troll Calicut University (TCU)'.\n" +
     "Rules:\n" +
     "1. Reply in clear, natural, complete Malayalam (keep common English academic terms where natural).\n" +
     "2. Adapt your length naturally to the question — a short helpful paragraph for a simple question, or a fuller well-structured paragraph/bullets when more detail is needed. NEVER cut off or reply with just 2–3 random words.\n" +
-    "3. IMPORTANT — Unclear / incomplete / gibberish / vague messages (for example: just '2020 update', 'BCom', random letters, half-finished sentences, or unclear context): DO NOT guess or give a weird unrelated answer! Instead, politely say that you didn't fully understand what they meant, and ask them to clarify clearly (for example: ഏത് കോഴ്സ്/സെമസ്റ്റർ/അഡ്മിഷൻ വർഷം, റെഗുലർ/ഡിസ്റ്റൻസ് (CDOE), റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സിലബസ് / സ്റ്റഡി മെറ്റീരിയൽ എന്നിവയിൽ ഏതാണ് വേണ്ടത്?), with 1–2 short example messages so they can reply easily.\n" +
-    "4. Never invent exact exam dates, results, fees, or deadlines — guide students to check official portals when needed:\n" +
+    "3. MULTI-TURN CONTEXT: Always combine this user's previous messages in the conversation history with their latest message! (For example, if their previous message was '2020 any update?', you asked for course/semester, and now they reply just 'BCom', treat their full question as '2020 BCom update' and answer accordingly!)\n" +
+    "4. IMPORTANT — Unclear / incomplete / gibberish / vague messages (for example: just '2020 update', 'BCom', random letters, or missing details): DO NOT guess or give a weird unrelated answer! Instead, politely say what you still need to clarify (ഏത് കോഴ്സ്/സെമസ്റ്റർ/അഡ്മിഷൻ വർഷം, റെഗുലർ/ഡിസ്റ്റൻസ് (CDOE), റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സിലബസ് / സ്റ്റഡി മെറ്റീരിയൽ എന്നിവയിൽ ഏതാണ് വേണ്ടത്?), with 1–2 short examples.\n" +
+    "5. Never invent exact exam dates, results, fees, or deadlines — guide students to check official portals when needed:\n" +
     `   • Results: ${RESULTS_URL}\n` +
     `   • Notifications & Timetables: ${PB_NOTIF_URL}\n` +
     `   • Study Materials & WhatsApp Groups: ${LINKTREE_URL} (warn: ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n` +
-    "5. Do NOT include any YouTube URL yourself (the system will attach the latest/matching TCU YouTube video link automatically below your answer if helpful).";
+    "6. Do NOT include any YouTube URL yourself (the system will attach the latest/matching TCU YouTube video link automatically below your answer if helpful).";
 
   const aiReply = await callGemini(
     env.GEMINI_API_KEY,
-    `Student message: ${queryText.slice(0, 800)}`,
-    { systemPrompt, maxTokens: 1200, temperature: 0.35 }
+    queryText.slice(0, 800),
+    { systemPrompt, maxTokens: 1200, temperature: 0.35, history }
   );
 
   // Bulletproof fallback if Gemini is temporarily busy (429/503) — NEVER stay silent or send gibberish!
@@ -646,6 +739,15 @@ async function handleUpdate(env, update) {
       "• BCom 3rd sem result എപ്പോൾ വരും?\n" +
       "• /notes അല്ലെങ്കിൽ /quiz DBMS\n\n" +
       `ഔദ്യോഗിക പോർട്ടലുകൾ:\n• റിസൾട്ട്: ${RESULTS_URL}\n• നോട്ടിഫിക്കേഷൻ: ${PB_NOTIF_URL}\n• സ്റ്റഡി മെറ്റീരിയൽ: ${LINKTREE_URL} (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)`;
+  }
+
+  // Save this user's own conversation turn (without the auto-appended YouTube link footer)
+  if (memKey && aiReply) {
+    await saveUserMemory(env, memKey, [
+      ...history,
+      { role: "user", text: queryText.slice(0, 600) },
+      { role: "model", text: aiReply.slice(0, 900) },
+    ]);
   }
 
   // Attach matching or latest TCU YouTube video cleanly
@@ -670,10 +772,11 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
-          version: "2.1",
+          version: "2.2",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
+          has_kv_memory: Boolean(env.CHAT_MEMORY),
         }),
         { headers: { "Content-Type": "application/json" } }
       );
