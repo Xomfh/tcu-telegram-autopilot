@@ -1,5 +1,24 @@
 {
-  "last_daily_date": "2027-01-01",
-  "last_daily_count": 2,
-  "seen_news_keys": []
+  "last_daily_date": "2027-01-02",
+  "last_daily_count": 15,
+  "completed_slots": [
+    "2027-01-02_08"
+  ],
+  "seen_news_keys": [
+    "f919f436992b",
+    "2ef994387cea",
+    "7683077d771b",
+    "b916429cb27d",
+    "e0a53bd7a675",
+    "d253e61ea415",
+    "d53dc840c008",
+    "ccedf77bf561",
+    "8b835fe0092c",
+    "cb8ac1835257",
+    "31adab444486",
+    "782a80b96081",
+    "9d6baaa4e479",
+    "53f351e0f454",
+    "d1333b18ae5f"
+  ]
 }
