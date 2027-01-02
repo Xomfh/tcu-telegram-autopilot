@@ -89,6 +89,12 @@ def save_processed_ids(ids: list[str], keep_last: int = 200) -> None:
 
 def _guess_category(text: str) -> str:
     low = (text or "").lower()
+    if any(k in low for k in (
+        "തിരഞ്ഞെടുപ്പ്", "യൂണിയൻ", "വോട്ടെണ്ണൽ", "വോട്ടെടുപ്പ്", "സ്ഥാനാർഥി", "സ്ഥാനാർത്ഥി",
+        "സീറ്റുകളിൽ", "എസ്.എഫ്.ഐ", "കെ.എസ്.യു", "എം.എസ്.എഫ്", "എ.ബി.വി.പി",
+        "സെനറ്റ്", "സിൻഡിക്കേറ്റ്", "സമരം", "election", "union", "vote", "sfi", "ksu", "msf", "abvp",
+    )):
+        return "news"
     if any(k in low for k in ("postpone", "cancel", "മാറ്റി", "റദ്ദ")):
         return "postponement"
     if any(k in low for k in ("revaluat", "scrutiny", "പുനർമൂല്യ")):
@@ -97,7 +103,9 @@ def _guess_category(text: str) -> str:
         return "timetable"
     if any(k in low for k in ("എന്ന് വരും", "പ്രതീക്ഷ", "സാധ്യത", "expected", "when will")):
         return "notification"
-    if any(k in low for k in ("result", "ഫലം", "റിസൾട്ട്")):
+    if any(k in low for k in ("പരീക്ഷാഫലം", "റിസൾട്ട്", "results.uoc.ac.in", "exam result")):
+        return "result"
+    if any(k in low for k in ("result", "ഫലം")) and "പ്രഖ്യാപിക്കും" not in low:
         return "result"
     if any(k in low for k in ("notification", "നോട്ടിഫിക്കേഷൻ", "അറിയിപ്പ്")):
         return "notification"
@@ -318,7 +326,12 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
         else:
             clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
             if len(clean_poster_text) > 260:
-                clean_poster_text = clean_poster_text[:260].rsplit(" ", 1)[0].strip(" ,:-.") + "..."
+                window = clean_poster_text[:260]
+                last_dot = max(window.rfind("."), window.rfind("!"), window.rfind("?"))
+                if last_dot >= 120:
+                    clean_poster_text = window[: last_dot + 1].strip()
+                else:
+                    clean_poster_text = window.rsplit(" ", 1)[0].strip(" ,:-.") + "..."
             render_update_poster(
                 title=clean_poster_text,
                 published_date=today_str,
@@ -357,7 +370,7 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
             "caption": ig_caption,
         }
         try:
-            build_trial_reel_mp4(png_path, trial_mp4)
+            build_trial_reel_mp4(png_path, trial_mp4, headline=clean_cap_text or title, date_badge=today_str)
             ig_entry["video_rel_path"] = f"published_images/{slug}_trial.mp4"
         except Exception as exc:
             print(f"[WARN] Custom Trial Reel MP4 skipped ({type(exc).__name__}: {exc})")

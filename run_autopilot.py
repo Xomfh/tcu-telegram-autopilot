@@ -237,7 +237,9 @@ def main() -> int:
                 from make_trial_reel import build_trial_reel_mp4
 
                 trial_mp4 = PUBLIC_IMG_DIR / f"{slug}_trial.mp4"
-                build_trial_reel_mp4(img_path, trial_mp4)
+                trial_headline = group_items[0].title if group_items else "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്"
+                trial_date = (group_items[0].published_date if group_items else "") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                build_trial_reel_mp4(img_path, trial_mp4, headline=trial_headline, date_badge=trial_date)
                 entry["video_rel_path"] = f"published_images/{slug}_trial.mp4"
                 print(f"Queued static Trial Reel MP4: {entry['video_rel_path']} ({trial_mp4.stat().st_size // 1024} KB)")
             except Exception as exc:
