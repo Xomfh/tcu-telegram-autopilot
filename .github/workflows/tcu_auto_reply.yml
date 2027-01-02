@@ -1,9 +1,9 @@
-name: TCU Auto-Reply (5 min)
+name: TCU Auto-Reply (2 min)
 
 on:
   schedule:
-    # Fast 5-minute polling for IG comments, IG DMs, Telegram & YouTube comments
-    - cron: "*/5 * * * *"
+    # Fast 2-minute polling for IG comments, IG DMs, Telegram & YouTube comments
+    - cron: "*/2 * * * *"
   workflow_dispatch:
 
 permissions:
