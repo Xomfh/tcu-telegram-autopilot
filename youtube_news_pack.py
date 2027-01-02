@@ -463,7 +463,7 @@ def build_pack_files(
     # 4. Render 1280x720 YouTube thumbnail matching the channel's broadcast style
     thumb_path = pack_dir / "thumbnail_1280x720.png"
     try:
-        from render_yt_thumbnail import render_yt_thumbnail
+        from render_yt_thumbnail import pick_hero_style, render_yt_thumbnail
 
         thumb_lines = [it["title"] for it in items[:4]]
         date_badge = now_ist.strftime("%d %b %Y").upper()
@@ -472,15 +472,16 @@ def build_pack_files(
             date_badge = d_obj.strftime("%d %b %Y").upper()
         except Exception:
             pass
+        thumb_style = "navy" if is_daily else pick_hero_style(f"{label_date}:{thumb_lines[0] if thumb_lines else ''}")
         render_yt_thumbnail(
             headlines=thumb_lines,
             output_path=thumb_path,
             top_label="CALICUT UNIVERSITY",
             sub_label="DAILY NEWS" if is_daily else "LATEST UPDATE",
             date_badge=date_badge,
-            style="navy",
+            style=thumb_style,
         )
-        print(f"[INFO] Rendered YouTube thumbnail: {thumb_path.name}")
+        print(f"[INFO] Rendered YouTube thumbnail ({thumb_style}): {thumb_path.name}")
     except Exception as exc:
         print(f"[WARN] Thumbnail render skipped ({type(exc).__name__}: {exc})")
 
