@@ -168,7 +168,7 @@ def handle_instagram_comments(
     try:
         mr = requests.get(
             f"{base}/{ig_user_id}/media",
-            params={"fields": "id", "limit": 8, "access_token": token},
+            params={"fields": "id,caption", "limit": 8, "access_token": token},
             timeout=20,
         )
         mp = mr.json()
@@ -184,6 +184,7 @@ def handle_instagram_comments(
         if count >= max_replies:
             break
         mid = media.get("id")
+        post_caption = (media.get("caption") or "").strip()
         if not mid:
             continue
         try:
@@ -219,7 +220,7 @@ def handle_instagram_comments(
                 continue
 
             text = (c.get("text") or "").strip()
-            trigger = match_comment_trigger(text)
+            trigger = match_comment_trigger(text, post_caption=post_caption)
             dm_sent = False
             if trigger:
                 if _is_within_7d(c.get("timestamp", "")):

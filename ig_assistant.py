@@ -18,12 +18,26 @@ from __future__ import annotations
 
 import html
 import re
+import xml.etree.ElementTree as ET
 from typing import Optional
 
+import requests
+
 LINKTREE_URL = "https://linktr.ee/troll_calicut_university"
+YT_CHANNEL_ID = "UCYChuvMXnfud0eDWH3Fdi7w"
+YT_CHANNEL_URL = "https://www.youtube.com/@trollcalicutuniversity"
+YT_RSS_URL = f"https://www.youtube.com/feeds/videos.xml?channel_id={YT_CHANNEL_ID}"
 TG_UG = "@Troll_Calicut_University"
 TG_PG = "@UG_PG_Entrance_Assistance_TCU"
 IG_MAX_LEN = 950
+
+_YT_CACHE: Optional[list[dict[str, str]]] = None
+_YT_STOP_WORDS = {
+    "the", "and", "for", "with", "calicut", "university", "uoc", "tcu", "troll",
+    "daily", "news", "updates", "update", "fyugp", "link", "links", "notes", "note",
+    "pdf", "group", "whatsapp", "telegram", "join", "pls", "please", "send", "bro",
+    "പ്രധാന", "വാർത്തകൾ", "അപ്ഡേറ്റ്സ്", "ലിങ്ക്", "ഗ്രൂപ്പ്", "നോട്ട്", "നോട്സ്", "പിഡിഎഫ്",
+}
 
 _NOTES_TRIGGER_RE = re.compile(
     r"(?:\b(?:notes?|pdf|capsules?|exam\s*capsules?|pyq|qp|question\s*papers?|syllabus|modules?|study\s*materials?)\b|"
@@ -49,6 +63,60 @@ _EXACT_LINKS_RE = re.compile(
 )
 
 
+def _fetch_recent_yt_videos() -> list[dict[str, str]]:
+    """Fetch recent uploads from the public YouTube Atom RSS feed (cached per run)."""
+    global _YT_CACHE
+    if _YT_CACHE is not None:
+        return _YT_CACHE
+    videos: list[dict[str, str]] = []
+    try:
+        r = requests.get(YT_RSS_URL, timeout=12)
+        if r.status_code == 200 and r.text:
+            root = ET.fromstring(r.text)
+            ns = {"atom": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
+            for entry in root.findall("atom:entry", ns)[:15]:
+                vid = (entry.findtext("yt:videoId", "", ns) or "").strip()
+                title = (entry.findtext("atom:title", "", ns) or "").strip()
+                if vid:
+                    videos.append(
+                        {
+                            "id": vid,
+                            "title": title,
+                            "url": f"https://youtu.be/{vid}",
+                        }
+                    )
+    except Exception:
+        pass
+    _YT_CACHE = videos
+    return videos
+
+
+def _tokenize(text: str) -> set[str]:
+    words = re.findall(r"[a-zA-Z0-9\u0D00-\u0D7F]{2,}", (text or "").lower())
+    return {w for w in words if w not in _YT_STOP_WORDS}
+
+
+def get_youtube_video_link(query_text: str = "") -> tuple[str, str]:
+    """Return `(url, label)` for the best matching recent TCU YouTube video (or latest/channel fallback)."""
+    videos = _fetch_recent_yt_videos()
+    if not videos:
+        return YT_CHANNEL_URL, "YouTube ചാനൽ"
+
+    q_tokens = _tokenize(query_text)
+    if q_tokens:
+        best_score = 0
+        best_vid: Optional[dict[str, str]] = None
+        for v in videos:
+            overlap = len(q_tokens & _tokenize(v["title"]))
+            if overlap > best_score:
+                best_score = overlap
+                best_vid = v
+        if best_vid and best_score >= 1:
+            return best_vid["url"], "ബന്ധപ്പെട്ട YouTube വീഡിയോ"
+
+    return videos[0]["url"], "പുതിയ YouTube വീഡിയോ"
+
+
 def _strip_html(text: str) -> str:
     """Convert HTML-formatted Telegram replies from study_assistant into clean IG plain text."""
     s = re.sub(r"<br\s*/?>", "\n", text or "", flags=re.IGNORECASE)
@@ -58,55 +126,55 @@ def _strip_html(text: str) -> str:
     return s[:IG_MAX_LEN]
 
 
-def match_comment_trigger(comment_text: str) -> Optional[dict[str, str]]:
-    """Return Comment-to-DM payload dict if comment asks for links/notes/groups, else None.
-
-    Returns dict with keys:
-      - `kind`: "notes" or "link"
-      - `dm_text`: private DM reply body
-      - `public_ok`: public comment reply when private DM succeeded
-      - `public_fallback`: public comment reply when private DM failed/unavailable
-    """
+def match_comment_trigger(comment_text: str, post_caption: str = "") -> Optional[dict[str, str]]:
+    """Return Comment-to-DM payload dict with BOTH YouTube video link & Linktree link if matched."""
     txt = (comment_text or "").strip()
     if not txt:
         return None
 
-    # Ignore very long discussions unless they explicitly say link/notes/capsule/pdf/group
+    context_query = f"{txt} {post_caption or ''}".strip()
+
     if _NOTES_TRIGGER_RE.search(txt):
+        yt_url, yt_label = get_youtube_video_link(context_query)
         return {
             "kind": "notes",
             "dm_text": (
-                "📚 Calicut University Study Material & WhatsApp Groups:\n"
+                f"▶️ {yt_label}:\n{yt_url}\n\n"
+                "📚 Study Material & WhatsApp Groups:\n"
                 f"{LINKTREE_URL}\n"
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
                 f"🤖 Telegram PDF Vault & Quiz Bot:\n"
                 f"• UG: {TG_UG}\n"
                 f"• PG/Entrance: {TG_PG}\n"
-                "Telegram-ൽ /notes, /quiz <topic>, /answer <doubt>, /plan <course days> എന്ന് അയച്ച് സൗജന്യമായി ഉപയോഗിക്കാം!\n\n"
-                "ഇവിടെ DM-ൽ 'quiz DBMS' അല്ലെങ്കിൽ 'plan BCom S5 7 days' എന്നും ചോദിക്കാം 😊"
+                "Telegram-ൽ /notes, /quiz <topic>, /answer <doubt>, /plan <course days> എന്ന് അയക്കാം!\n"
+                "ഇവിടെ DM-ൽ 'quiz DBMS' എന്നും ചോദിക്കാം 😊"
             )[:IG_MAX_LEN],
-            "public_ok": "DM നോക്കൂ 📩 സ്റ്റഡി മെറ്റീരിയലും ഗ്രൂപ്പ് ലിങ്കും അയച്ചിട്ടുണ്ട്! (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്)",
+            "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & സ്റ്റഡി മെറ്റീരിയൽ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്! (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്)",
             "public_fallback": (
-                f"📚 Study Material & WhatsApp Groups: {LINKTREE_URL} "
+                f"▶️ {yt_label}: {yt_url}\n"
+                f"📚 Study Material & Groups: {LINKTREE_URL} "
                 f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
             )[:IG_MAX_LEN],
         }
 
     if _LINK_TRIGGER_RE.search(txt):
+        yt_url, yt_label = get_youtube_video_link(context_query)
         return {
             "kind": "link",
             "dm_text": (
-                "🔗 Troll Calicut University — Official Links & WhatsApp Groups:\n"
+                f"▶️ {yt_label}:\n{yt_url}\n\n"
+                "🔗 Study Material & WhatsApp Groups:\n"
                 f"{LINKTREE_URL}\n"
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
                 f"📲 Telegram Updates & Study Bot:\n"
                 f"• UG: {TG_UG}\n"
-                f"• PG/Entrance: {TG_PG}\n\n"
-                "സംശയങ്ങൾക്കും സ്റ്റഡി ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
+                f"• PG/Entrance: {TG_PG}\n"
+                "സംശയങ്ങൾക്കും ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
             )[:IG_MAX_LEN],
-            "public_ok": "DM നോക്കൂ 📩 ലിങ്ക് അയച്ചിട്ടുണ്ട്!",
+            "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & ലിങ്ക് ട്രീ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്!",
             "public_fallback": (
-                f"🔗 Links & WhatsApp Groups: {LINKTREE_URL} "
+                f"▶️ {yt_label}: {yt_url}\n"
+                f"🔗 Links & Groups: {LINKTREE_URL} "
                 f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
             )[:IG_MAX_LEN],
         }
@@ -115,20 +183,23 @@ def match_comment_trigger(comment_text: str) -> Optional[dict[str, str]]:
 
 
 def menu_text() -> str:
+    yt_url, yt_label = get_youtube_video_link()
     return (
         "🎓 TCU Instagram Study Bot\n\n"
         "ഈ കമാൻഡുകൾ DM-ൽ അയക്കൂ:\n"
-        "• notes — സ്റ്റഡി മെറ്റീരിയൽ & WhatsApp ഗ്രൂപ്പുകൾ\n"
+        "• notes — YouTube വീഡിയോ + സ്റ്റഡി മെറ്റീരിയൽ & ഗ്രൂപ്പുകൾ\n"
         "• quiz <topic> — MCQ ക്വിസ് (ഉദാ: quiz DBMS)\n"
         "• answer <doubt> — സംശയത്തിന് ലളിതമായ മറുപടി\n"
-        "• plan <course days> — സ്റ്റഡി പ്ലാൻ (ഉദാ: plan BCom S5 7 days)\n"
-        "• അല്ലെങ്കിൽ ഏത് Calicut University ചോദ്യവും നേരിട്ട് ചോദിക്കാം!\n\n"
+        "• plan <course days> — സ്റ്റഡി പ്ലാൻ (ഉദാ: plan BCom S5 7 days)\n\n"
+        f"▶️ {yt_label}: {yt_url}\n"
         f"🔗 {LINKTREE_URL}"
     )[:IG_MAX_LEN]
 
 
-def links_text() -> str:
+def links_text(query_text: str = "") -> str:
+    yt_url, yt_label = get_youtube_video_link(query_text)
     return (
+        f"▶️ {yt_label}:\n{yt_url}\n\n"
         "📚 Study Material & WhatsApp Groups:\n"
         f"{LINKTREE_URL}\n"
         "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
