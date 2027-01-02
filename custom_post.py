@@ -324,19 +324,27 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
                 rgb.save(jpg_path, format="JPEG", quality=94, optimize=True)
             tmp_dl.unlink(missing_ok=True)
         else:
-            clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
-            if len(clean_poster_text) > 260:
-                window = clean_poster_text[:260]
+            raw_no_stars = raw_text.replace("*", "").strip()
+            lines = [ln.strip() for ln in raw_no_stars.splitlines() if ln.strip()]
+            headline_override = ""
+            if len(lines) >= 2 and 12 <= len(lines[0]) <= 110:
+                headline_override = lines[0]
+                body_src = re.sub(r"\s+", " ", " ".join(lines[1:])).strip()
+            else:
+                body_src = re.sub(r"\s+", " ", raw_no_stars).strip()
+            if len(body_src) > 260:
+                window = body_src[:260]
                 sent_ends = [m.end() for m in re.finditer(r"[.!?]+(?=\s)", window) if m.end() >= 100]
                 if sent_ends:
-                    clean_poster_text = window[: sent_ends[-1]].strip()
+                    body_src = window[: sent_ends[-1]].strip()
                 else:
-                    clean_poster_text = window.rsplit(" ", 1)[0].strip(" ,:-.") + "..."
+                    body_src = window.rsplit(" ", 1)[0].strip(" ,:-.") + "..."
             render_update_poster(
-                title=clean_poster_text,
+                title=body_src,
                 published_date=today_str,
                 category=category,
                 output_path=png_path,
+                headline_override=headline_override,
             )
             with Image.open(png_path) as im:
                 im.convert("RGB").save(jpg_path, format="JPEG", quality=94, optimize=True)

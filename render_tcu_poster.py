@@ -150,7 +150,7 @@ def _base_shell(inner_html: str, extra_css: str) -> str:
 <meta charset="UTF-8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@500;600;700;800;900&family=Poppins:wght@600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+Chettan+2:wght@700;800&family=Noto+Sans+Malayalam:wght@500;600;700;800;900&family=Poppins:wght@600;700;800;900&display=swap" rel="stylesheet">
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
@@ -308,17 +308,36 @@ def build_tcu_html(
     else:
         hl_size, body_size, pill_size, note_size = "86px", "38px", "40px", "32px"
 
+    combined_hl = f"{headline_line1} {headline_line2}".strip()
+    if len(combined_hl) > 54:
+        hl_size = "46px"
+    elif len(combined_hl) > 38:
+        hl_size = "54px"
+    elif len(combined_hl) > 26:
+        hl_size = "62px"
+    elif text_len > 210:
+        hl_size = "66px"
+    elif compact or text_len > 105:
+        hl_size = "72px"
+    else:
+        hl_size = "82px"
+
     footer_html = (
         f'<div class="extra-text">{html.escape(footer_note)}</div>'
         if footer_note
         else ""
     )
+    hl_html = (
+        f"{html.escape(headline_line1)}<br>{html.escape(headline_line2)}"
+        if headline_line2
+        else html.escape(headline_line1)
+    )
     extra_css = f"""
     .content {{
       position: absolute;
-      top: 155px;
-      left: 60px;
-      right: 60px;
+      top: 152px;
+      left: 56px;
+      right: 56px;
       bottom: 432px;
       z-index: 5;
       display: flex;
@@ -326,21 +345,24 @@ def build_tcu_html(
       align-items: center;
       justify-content: center;
       text-align: center;
-      gap: 24px;
+      gap: 22px;
     }}
     .headline {{
+      font-family: 'Poppins', 'Baloo Chettan 2', 'Noto Sans Malayalam', sans-serif;
       font-size: {hl_size};
-      font-weight: 900;
-      line-height: 1.18;
+      font-weight: 800;
+      line-height: 1.22;
       color: #DC1F26;
-      letter-spacing: -0.015em;
+      letter-spacing: -0.012em;
+      max-width: 960px;
+      word-break: break-word;
     }}
     .body-text {{
       font-size: {body_size};
       font-weight: 700;
       line-height: 1.38;
       color: #111111;
-      max-width: 950px;
+      max-width: 940px;
       word-break: break-word;
     }}
     .yellow-pill {{
@@ -365,7 +387,7 @@ def build_tcu_html(
     """
     inner = f"""
     <div class="content">
-      <div class="headline">{html.escape(headline_line1)}<br>{html.escape(headline_line2)}</div>
+      <div class="headline">{hl_html}</div>
       <div class="body-text">{html.escape(body_text)}</div>
       <div class="yellow-pill">{html.escape(pill_text)}</div>
       {footer_html}
@@ -565,20 +587,130 @@ async def _render_html_to_png(html_str: str, output_path: Path) -> Path:
     return output_path
 
 
+_POSTER_SEM_MAP = (
+    (r"(?:ഒന്നാം|ഫസ്റ്റ്|\b1st\b|\bfirst\b|\bI\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "1st Sem"),
+    (r"(?:രണ്ടാം|സെക്കൻഡ്|\b2nd\b|\bsecond\b|\bII\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "2nd Sem"),
+    (r"(?:മൂന്നാം|തേർഡ്|\b3rd\b|\bthird\b|\bIII\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "3rd Sem"),
+    (r"(?:നാലാം|ഫോർത്ത്|\b4th\b|\bfourth\b|\bIV\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "4th Sem"),
+    (r"(?:അഞ്ചാം|ഫിഫ്ത്ത്|\b5th\b|\bfifth\b|\bV\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "5th Sem"),
+    (r"(?:ആറാം|സിക്സ്ത്ത്|\b6th\b|\bsixth\b|\bVI\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "6th Sem"),
+    (r"(?:ഏഴാം|\b7th\b|\bseventh\b|\bVII\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "7th Sem"),
+    (r"(?:എട്ടാം|\b8th\b|\beighth\b|\bVIII\b)\s*(?:സെമസ്റ്റർ|സെം|sem(?:ester)?)", "8th Sem"),
+    (r"\bS([1-8])\b", r"\1 Sem"),
+)
+
+_LEVEL_PATTERNS = (
+    (r"\bB\.?\s*Com\b|ബികോം", "BCom"),
+    (r"\bBBA\b|ബിബിഎ", "BBA"),
+    (r"\bBCA\b|ബിസിഎ", "BCA"),
+    (r"\bB\.?\s*Sc\b|ബിഎസ്സി", "BSc"),
+    (r"\bM\.?\s*Com\b|എംകോം", "MCom"),
+    (r"\bM\.?\s*Sc\b|എംഎസ്സി", "MSc"),
+    (r"\bMBA\b|എംബിഎ", "MBA"),
+    (r"\bMCA\b|എംസിഎ", "MCA"),
+    (r"\bLL\.?\s*B\b", "LLB"),
+    (r"\bB\.?\s*Ed\b", "BEd"),
+    (r"\bM\.?\s*A\b", "MA"),
+    (r"\bB\.?\s*A\b", "BA"),
+    (r"\bFYUGP\b", "FYUGP"),
+    (r"\bPG\b|പിജി", "PG"),
+    (r"\bUG\b|യുജി", "UG"),
+)
+
+_CAT_SHORT_ACTION = {
+    "result": "Result Published!",
+    "revaluation": "Revaluation Result!",
+    "timetable": "Exam Timetable!",
+    "postponement": "Exam Alert!",
+    "notification": "Update!",
+}
+
+
+def _split_headline_two_lines(text: str, max_chars: int = 78) -> tuple[str, str]:
+    clean = re.sub(r"\s+", " ", (text or "").replace("*", "")).strip()
+    if len(clean) > max_chars:
+        clean = clean[: max_chars - 1].rsplit(" ", 1)[0].strip(" ,:-.") + "…"
+    words = clean.split()
+    if len(words) <= 2:
+        return clean, ""
+    if len(clean) <= 24:
+        return clean, ""
+    # Split close to midpoint for balanced visual centering
+    mid = len(clean) // 2
+    best_idx = 1
+    best_diff = 999
+    acc = 0
+    for i, w in enumerate(words[:-1], start=1):
+        acc += len(w) + (1 if i > 1 else 0)
+        diff = abs(acc - mid)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = i
+    return " ".join(words[:best_idx]), " ".join(words[best_idx:])
+
+
+def _extract_subject_headline(title: str, category: str, headline_override: str = "") -> tuple[str, str]:
+    if headline_override and headline_override.strip():
+        return _split_headline_two_lines(headline_override.strip(), max_chars=82)
+
+    raw = re.sub(r"\s+", " ", (title or "").replace("*", "")).strip()
+    if category == "news":
+        first_sent = re.split(r"(?<=[.!?])\s+", raw, maxsplit=1)[0]
+        if first_sent:
+            return _split_headline_two_lines(first_sent, max_chars=78)
+
+    sem_label = ""
+    for pat, repl in _POSTER_SEM_MAP:
+        m = re.search(pat, raw, flags=re.IGNORECASE)
+        if m:
+            val = m.expand(repl)
+            if val == "1 Sem":
+                val = "1st Sem"
+            elif val == "2 Sem":
+                val = "2nd Sem"
+            elif val == "3 Sem":
+                val = "3rd Sem"
+            elif re.fullmatch(r"[4-8] Sem", val):
+                val = val.replace(" Sem", "th Sem")
+            sem_label = val
+            break
+
+    lvl_label = ""
+    for pat, lbl in _LEVEL_PATTERNS:
+        if re.search(pat, raw, flags=re.IGNORECASE):
+            lvl_label = lbl
+            break
+
+    if sem_label or lvl_label:
+        top = " ".join(x for x in (sem_label, lvl_label) if x).strip()
+        if category == "notification" and any(k in raw.lower() for k in ("result", "റിസൾട്ട്", "ഫലം")):
+            action = "Result Update!"
+        elif category == "notification" and any(k in raw.lower() for k in ("timetable", "ടൈംടേബിൾ")):
+            action = "Timetable Update!"
+        else:
+            action = _CAT_SHORT_ACTION.get(category, "Update!")
+        return top, action
+
+    style = CATEGORY_STYLE.get(category, CATEGORY_STYLE["notification"])
+    return style["h1"], style["h2"]
+
+
 def render_update_poster(
     title: str,
     published_date: str,
     category: str,
     output_path: Path,
+    headline_override: str = "",
 ) -> Path:
-    """Render an authentic single-update TCU poster."""
+    """Render an authentic single-update TCU poster with specific subject headline."""
     style = CATEGORY_STYLE.get(category, CATEGORY_STYLE["notification"])
     ml_date = _format_malayalam_date(published_date)
+    h1, h2 = _extract_subject_headline(title, category, headline_override=headline_override)
     display_title = _shorten_title(title, 270)
     footer = f"തീയതി: {ml_date}. {style['note']}" if ml_date else style["note"]
     html_str = build_tcu_html(
-        headline_line1=style["h1"],
-        headline_line2=style["h2"],
+        headline_line1=h1,
+        headline_line2=h2,
         body_text=display_title,
         pill_text=style["pill"],
         footer_note=footer,
