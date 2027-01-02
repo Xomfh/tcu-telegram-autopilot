@@ -802,9 +802,28 @@ def run_scheduled_slot(state: dict[str, Any], force: bool = False, dry_run: bool
             f"[INFO] No NEW Calicut University updates/news for {slot_label} IST ({today_str}) "
             "— skipping video creation & posting."
         )
-        if not dry_run and not force:
-            state.setdefault("completed_slots", []).append(slot_key)
-            _save_yt_state(state)
+        if not dry_run:
+            _tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            _cid = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+            if _tok and _cid:
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{_tok}/sendMessage",
+                        json={
+                            "chat_id": _cid,
+                            "text": (
+                                f"ℹ️ {slot_label} IST ({today_str}): പുതിയ Calicut University അപ്ഡേറ്റ് / വാർത്ത ഇല്ല.\n"
+                                "അതുകൊണ്ട് ഈ സ്ലോട്ടിലെ YouTube വീഡിയോ പബ്ലിഷ് ചെയ്തിട്ടില്ല (skip ചെയ്തു)."
+                            ),
+                            "disable_web_page_preview": True,
+                        },
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+            if not force:
+                state.setdefault("completed_slots", []).append(slot_key)
+                _save_yt_state(state)
         return 0
 
     pack_dir = build_pack_files("daily", today_str, deduped, slot_label=slot_label)

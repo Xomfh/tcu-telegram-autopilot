@@ -78,6 +78,7 @@ jobs:
           else
             echo "need_yt_thumb=false" >> "$GITHUB_OUTPUT"
           fi
+          python custom_post.py --has-pending
 
       - name: Publish 2 latest posters as Instagram Trial Reels (TEST ONLY)
         if: github.event.inputs.trial_test_now == 'true'
@@ -89,7 +90,7 @@ jobs:
         run: python send_instagram.py --trial-only published_images/trial_test_manifest.json
 
       - name: Install Playwright Chromium browser
-        if: github.event.inputs.trial_test_now != 'true' && (steps.check.outputs.has_updates == 'true' || steps.check.outputs.need_yt_thumb == 'true')
+        if: github.event.inputs.trial_test_now != 'true' && (steps.check.outputs.has_updates == 'true' || steps.check.outputs.need_yt_thumb == 'true' || steps.check.outputs.has_custom == 'true')
         run: playwright install --with-deps chromium
 
       - name: Run TCU All-Updates Autopilot
@@ -112,19 +113,37 @@ jobs:
             python run_autopilot.py
           fi
 
+      - name: Process owner custom posts from Telegram DM (TG + IG + YT)
+        if: github.event.inputs.trial_test_now != 'true' && steps.check.outputs.has_custom == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_UG_CHANNEL: ${{ secrets.TELEGRAM_UG_CHANNEL }}
+          TELEGRAM_PG_CHANNEL: ${{ secrets.TELEGRAM_PG_CHANNEL }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_PRIVACY_STATUS: ${{ secrets.YT_PRIVACY_STATUS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NOTEBOOKLM_AUTH_JSON: ${{ secrets.NOTEBOOKLM_AUTH_JSON }}
+        run: python custom_post.py --process
+
       - name: Commit public images and seen state
-        if: github.event.inputs.trial_test_now != 'true' && steps.check.outputs.has_updates == 'true'
+        if: github.event.inputs.trial_test_now != 'true' && (steps.check.outputs.has_updates == 'true' || steps.check.outputs.has_custom == 'true')
         run: |
-          if [ -n "$(git status --porcelain state/seen.json published_images/ 2>/dev/null)" ]; then
+          if [ -n "$(git status --porcelain state/seen.json state/custom_queue.json published_images/ 2>/dev/null)" ]; then
             git config user.name "tcu-autopilot-bot"
             git config user.email "tcu-autopilot-bot@users.noreply.github.com"
-            git add state/seen.json published_images/ 2>/dev/null || git add state/seen.json
-            git commit -m "chore: update seen CU updates and published images"
+            git add state/seen.json state/custom_queue.json published_images/ 2>/dev/null || git add state/seen.json
+            git commit -m "chore: update seen CU updates, custom queue and published images"
+            git pull --rebase -X theirs origin main
             git push
           fi
 
       - name: Publish queued posters to Instagram
-        if: github.event.inputs.trial_test_now != 'true' && steps.check.outputs.has_updates == 'true' && hashFiles('output/pending_ig.json') != ''
+        if: github.event.inputs.trial_test_now != 'true' && (steps.check.outputs.has_updates == 'true' || steps.check.outputs.has_custom == 'true') && hashFiles('output/pending_ig.json') != ''
         env:
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}

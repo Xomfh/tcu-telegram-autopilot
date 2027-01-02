@@ -317,14 +317,78 @@ def handle_telegram_messages(state: dict[str, Any], token: str, max_replies: int
         msg = u.get("message") or {}
         if not msg or (msg.get("from") or {}).get("is_bot"):
             continue
-        text = (msg.get("text") or "").strip()
-        if not text:
-            continue
         chat = msg.get("chat") or {}
         chat_id = chat.get("id")
         chat_type = chat.get("type", "private")
         msg_id = msg.get("message_id")
         if not chat_id:
+            continue
+
+        owner_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        raw_text = (msg.get("text") or "").strip()
+        raw_caption = (msg.get("caption") or "").strip()
+        photos = msg.get("photo") or []
+        is_owner_dm = bool(owner_chat_id and chat_type == "private" and str(chat_id) == owner_chat_id)
+
+        if is_owner_dm:
+            low_t = raw_text.lower()
+            if low_t in ("/posthelp", "/help"):
+                help_msg = (
+                    "📤 Custom Auto-Post (Telegram + Instagram Post & Trial Reel + YouTube 16:9):\n\n"
+                    "1) പോസ്റ്റർ ആയി പബ്ലിഷ് ചെയ്യാൻ: ഏതെങ്കിലും ഫോട്ടോ (ആവശ്യമെങ്കിൽ ക്യാപ്ഷൻ സഹിതം) ഇവിടെ അയക്കുക.\n"
+                    "2) വാർത്താ ടെക്സ്റ്റ് ആയി പബ്ലിഷ് ചെയ്യാൻ: ഇങ്ങനെ അയക്കുക:\n"
+                    "/post നിങ്ങളുടെ വാർത്തയും ലിങ്കും ഇവിടെ\n\n"
+                    "അടുത്ത ഓട്ടോമാറ്റിക് റണ്ണിൽ (≤15 മിനിറ്റ്) എല്ലാ പ്ലാറ്റ്ഫോമിലും പോസ്റ്റ് ആകും!"
+                )
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={"chat_id": chat_id, "text": help_msg, "reply_to_message_id": msg_id},
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+                continue
+
+            post_match = re.match(r"^(?:/post|post\s*:)\s*(.+)", raw_text, flags=re.IGNORECASE | re.DOTALL)
+            if photos or post_match:
+                q_file = ROOT / "state" / "custom_queue.json"
+                queue: list[dict[str, Any]] = []
+                if q_file.exists():
+                    try:
+                        loaded = json.loads(q_file.read_text(encoding="utf-8"))
+                        if isinstance(loaded, list):
+                            queue = loaded
+                    except Exception:
+                        queue = []
+                entry: dict[str, Any] = {
+                    "msg_id": msg_id,
+                    "text": (post_match.group(1).strip() if post_match else raw_caption),
+                    "photo_file_id": (photos[-1].get("file_id", "") if photos else ""),
+                }
+                queue.append(entry)
+                q_file.parent.mkdir(parents=True, exist_ok=True)
+                q_file.write_text(json.dumps(queue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                print(f"[INFO] Queued owner custom post (has_photo={bool(entry['photo_file_id'])}).")
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": (
+                                "✅ സ്വീകരിച്ചു! നിങ്ങളുടെ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു.\n"
+                                "അടുത്ത റണ്ണിൽ (≤15 മിനിറ്റ്) ഇത് Telegram, Instagram (Feed + Trial Reel), YouTube 16:9 വീഡിയോ എന്നിവയിലേക്ക് ഓട്ടോമാറ്റിക്കായി പബ്ലിഷ് ആകും!"
+                            ),
+                            "reply_to_message_id": msg_id,
+                        },
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+                continue
+
+        text = raw_text
+        if not text:
             continue
 
         if chat_type == "private":
