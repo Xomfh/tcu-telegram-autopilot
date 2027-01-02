@@ -28,24 +28,32 @@ GRAPH_VERSION = os.environ.get("INSTAGRAM_GRAPH_VERSION", "v21.0").strip() or "v
 
 def _load_state() -> dict[str, Any]:
     if not REPLIED_FILE.exists():
-        return {"ig_comments": [], "ig_messages": [], "yt_comments": [], "tg_offset": 0}
+        return {"ig_comments": [], "ig_messages": [], "ig_dm_pending": {}, "yt_comments": [], "tg_offset": 0}
     try:
         data = json.loads(REPLIED_FILE.read_text(encoding="utf-8"))
+        pending = data.get("ig_dm_pending", {})
         return {
             "ig_comments": list(data.get("ig_comments", [])),
             "ig_messages": list(data.get("ig_messages", [])),
+            "ig_dm_pending": pending if isinstance(pending, dict) else {},
             "yt_comments": list(data.get("yt_comments", [])),
             "tg_offset": int(data.get("tg_offset", 0)),
         }
     except Exception:
-        return {"ig_comments": [], "ig_messages": [], "yt_comments": [], "tg_offset": 0}
+        return {"ig_comments": [], "ig_messages": [], "ig_dm_pending": {}, "yt_comments": [], "tg_offset": 0}
 
 
 def _save_state(state: dict[str, Any]) -> None:
     REPLIED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    pending = state.get("ig_dm_pending", {})
+    if isinstance(pending, dict) and len(pending) > 100:
+        # Keep the 100 most recently attempted pending DMs
+        keys = sorted(pending.keys(), key=lambda k: float((pending.get(k) or {}).get("last", 0)), reverse=True)[:100]
+        pending = {k: pending[k] for k in keys}
     clean = {
         "ig_comments": state["ig_comments"][-500:],
         "ig_messages": state["ig_messages"][-500:],
+        "ig_dm_pending": pending if isinstance(pending, dict) else {},
         "yt_comments": state.get("yt_comments", [])[-500:],
         "tg_offset": int(state.get("tg_offset", 0)),
     }
@@ -282,29 +290,46 @@ def handle_instagram_dms(
 
     base = f"https://graph.facebook.com/{GRAPH_VERSION}"
     replied = set(state["ig_messages"])
+    pending: dict[str, Any] = state.setdefault("ig_dm_pending", {})
     count = 0
+    convs: list[dict[str, Any]] = []
+    seen_conv_ids: set[str] = set()
 
-    try:
-        r = requests.get(
-            f"{base}/{page_id}/conversations",
-            params={
-                "platform": "instagram",
-                "fields": "id,updated_time,messages.limit(3){id,message,from,created_time}",
-                "limit": 15,
-                "access_token": page_token,
-            },
-            timeout=25,
-        )
-        p = r.json()
-        if r.status_code != 200:
-            err = p.get("error", {}).get("message", p) if isinstance(p, dict) else p
-            print(f"[WARN] IG DMs check skipped ({r.status_code}): {err}")
-            return 0
-    except Exception as exc:
-        print(f"[WARN] IG DMs fetch error: {type(exc).__name__}")
-        return 0
+    # Check both primary/general inbox AND optional "other" (Message Requests) folder
+    for folder in (None, "other"):
+        params: dict[str, Any] = {
+            "platform": "instagram",
+            "fields": "id,updated_time,messages.limit(3){id,message,from,created_time}",
+            "limit": 15,
+            "access_token": page_token,
+        }
+        if folder:
+            params["folder"] = folder
+        try:
+            r = requests.get(f"{base}/{page_id}/conversations", params=params, timeout=25)
+            p = r.json()
+            if r.status_code != 200:
+                if folder is None:
+                    err = p.get("error", {}).get("message", p) if isinstance(p, dict) else p
+                    print(f"[WARN] IG DMs check skipped ({r.status_code}): {err}")
+                    return 0
+                # folder=other is optional; silently skip if Meta doesn't expose it on this endpoint
+                continue
+            for c in p.get("data", []):
+                cid = str(c.get("id", ""))
+                if cid and cid in seen_conv_ids:
+                    continue
+                if cid:
+                    seen_conv_ids.add(cid)
+                convs.append(c)
+        except Exception as exc:
+            if folder is None:
+                print(f"[WARN] IG DMs fetch error: {type(exc).__name__}")
+                return 0
+            continue
 
-    for conv in p.get("data", []):
+    now_epoch = time.time()
+    for conv in convs:
         if count >= max_replies:
             break
         msgs = (conv.get("messages") or {}).get("data", [])
@@ -315,11 +340,18 @@ def handle_instagram_dms(
         msg_id = str(newest.get("id", ""))
         if not msg_id or msg_id in replied:
             continue
+        # Respect 10-minute cooldown for fresh Message Requests previously rejected with (#10)
+        pinfo = pending.get(msg_id)
+        if isinstance(pinfo, dict):
+            last_try = float(pinfo.get("last", 0))
+            if now_epoch - last_try < 600:
+                continue
         sender_id = str((newest.get("from") or {}).get("id", ""))
         if not sender_id or sender_id in (page_id, ig_user_id):
             continue
         msg_ts = str(newest.get("created_time", ""))
         if not _is_within_24h(msg_ts):
+            pending.pop(msg_id, None)
             continue
         text = (newest.get("message") or "").strip()
         if not text:
@@ -343,6 +375,7 @@ def handle_instagram_dms(
             sp = sr.json()
             if sr.status_code in (200, 201) and sp.get("message_id"):
                 replied.add(msg_id)
+                pending.pop(msg_id, None)
                 state["ig_messages"].append(msg_id)
                 count += 1
                 print(f"[INFO] Replied to IG DM ({count}/{max_replies})")
@@ -351,9 +384,17 @@ def handle_instagram_dms(
                 err = sp.get("error", {}).get("message", sp) if isinstance(sp, dict) else sp
                 err_low = str(err).lower()
                 if "(#10)" in err_low or "outside of allowed window" in err_low:
-                    replied.add(msg_id)
-                    state["ig_messages"].append(msg_id)
-                    print(f"[INFO] Skipped IG DM rejected by Meta (ts={msg_ts}): {str(err)[:160]}")
+                    prev_tries = int((pending.get(msg_id) or {}).get("tries", 0))
+                    new_tries = prev_tries + 1
+                    # Keep retrying fresh (<24h) DMs every 10 min (up to 12 tries = ~2h) in case user accepts Request!
+                    if _is_within_24h(msg_ts) and new_tries < 12:
+                        pending[msg_id] = {"last": now_epoch, "tries": new_tries}
+                        print(f"[INFO] Pending IG DM request/window (try {new_tries}/12, ts={msg_ts}): {str(err)[:140]}")
+                    else:
+                        replied.add(msg_id)
+                        pending.pop(msg_id, None)
+                        state["ig_messages"].append(msg_id)
+                        print(f"[INFO] Skipped IG DM rejected by Meta (ts={msg_ts}): {str(err)[:160]}")
                     continue
                 print(f"[WARN] IG DM reply failed ({sr.status_code}, ts={msg_ts}): {err}")
                 if "permission" in err_low:
