@@ -1,0 +1,564 @@
+/**
+ * Troll Calicut University (TCU) — Instant (~1–2s) Telegram Webhook Worker
+ * Platform: Cloudflare Workers (Free Tier: 100,000 req/day, no card required)
+ *
+ * Required Encrypted Secrets in Cloudflare Worker Settings -> Variables and Secrets:
+ *   - TELEGRAM_BOT_TOKEN  (from @BotFather)
+ *   - GEMINI_API_KEY      (from Google AI Studio)
+ * Optional Secrets / Variables:
+ *   - TELEGRAM_CHAT_ID    (owner private chat ID, for /posthelp & /materials)
+ *   - WEBHOOK_SECRET      (random string; secures Telegram webhook & /setup endpoint)
+ *   - GITHUB_PAT          (optional classic PAT with repo+workflow scope to save owner PDFs /post into repo queue)
+ */
+
+const LINKTREE_URL = "https://linktr.ee/troll_calicut_university";
+const TG_UG = "@Troll_Calicut_University";
+const TG_PG = "@UG_PG_Entrance_Assistance_TCU";
+const MATERIALS_RAW_URL =
+  "https://raw.githubusercontent.com/Xomfh/tcu-telegram-autopilot/main/state/materials.json";
+const GH_REPO = "Xomfh/tcu-telegram-autopilot";
+
+// Tiny in-isolate cache for materials.json & active Gemini model
+let materialsCache = { ts: 0, items: [] };
+let geminiModelCache = { ts: 0, models: [] };
+
+const QUESTION_RE =
+  /(\?|eppol|eppo|eann|ethu|enth|engane|undo|unda|venam|kittumo|result|timetable|hall\s*ticket|revaluation|exam|admission|allotment|syllabus|notes?|pdf|capsule|pyq|സിലബസ്|റിസൾട്ട്|പരീക്ഷ|നോട്ട്|ക്യാപ്സൂൾ|എപ്പോൾ|എങ്ങനെ|ഉണ്ടോ|കിട്ടുമോ)/i;
+
+const MATERIALS_RE =
+  /(capsule|ക്യാപ്സൂൾ|notes?|നോട്ട്|നോട്സ്|pyq|\bqp\b|question\s*paper|ചോദ്യപേപ്പർ|syllabus|സിലബസ്|pdf|പിഡിഎഫ്|study\s*material|മെറ്റീരിയൽ|module|മോഡ്യൂൾ|handwritten|guide)/i;
+
+function timingSafeEqual(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function escapeHtml(text) {
+  return String(text || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+async function tgCall(token, method, body) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json().catch(() => ({ ok: false }));
+}
+
+async function getMaterials() {
+  const now = Date.now();
+  if (now - materialsCache.ts < 5 * 60 * 1000 && materialsCache.items.length > 0) {
+    return materialsCache.items;
+  }
+  try {
+    const r = await fetch(MATERIALS_RAW_URL, { cf: { cacheTtl: 120 } });
+    if (r.ok) {
+      const data = await r.json();
+      if (Array.isArray(data)) {
+        materialsCache = { ts: now, items: data };
+        return data;
+      }
+    }
+  } catch {}
+  return materialsCache.items || [];
+}
+
+async function getGeminiModels(apiKey) {
+  const now = Date.now();
+  if (now - geminiModelCache.ts < 6 * 60 * 60 * 1000 && geminiModelCache.models.length > 0) {
+    return geminiModelCache.models;
+  }
+  const defaults = ["gemini-3-flash-preview", "gemini-2.5-flash"];
+  try {
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (r.ok) {
+      const data = await r.json();
+      const found = (data.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+        .map((m) => String(m.name || "").replace(/^models\//, ""))
+        .filter((n) => /gemini-.*flash/i.test(n) && !/image|tts|audio|live|thinking/i.test(n));
+      if (found.length) {
+        // Prefer newest 3.x / 2.5 flash models
+        found.sort((a, b) => (b.includes("3-") ? 1 : 0) - (a.includes("3-") ? 1 : 0));
+        geminiModelCache = { ts: now, models: [...new Set([...found, ...defaults])].slice(0, 4) };
+        return geminiModelCache.models;
+      }
+    }
+  } catch {}
+  return defaults;
+}
+
+async function callGemini(apiKey, prompt, { maxTokens = 450, temperature = 0.3, jsonMode = false } = {}) {
+  if (!apiKey) return null;
+  const models = await getGeminiModels(apiKey);
+  const genCfg = { maxOutputTokens: maxTokens, temperature };
+  if (jsonMode) genCfg.responseMimeType = "application/json";
+
+  for (const model of models.slice(0, 3)) {
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: genCfg,
+          }),
+        }
+      );
+      if (!r.ok) continue;
+      const j = await r.json();
+      const txt = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (txt) return txt;
+    } catch {}
+  }
+  return null;
+}
+
+function studentHelpText() {
+  return (
+    "🎓 <b>TCU Study Bot കമാൻഡുകൾ (Instant!):</b>\n\n" +
+    "• <code>/notes</code> — സെമസ്റ്റർ തിരിച്ച് PDF മെനു തുറക്കാൻ\n" +
+    "• <code>/quiz &lt;topic&gt;</code> — Interactive Quiz Poll (ഉദാ: <code>/quiz 3 DBMS</code>)\n" +
+    "• <code>/mcq &lt;topic&gt;</code> — Multiple-choice ചോദ്യം\n" +
+    "• <code>/answer &lt;doubt&gt;</code> — വിഷയ സംശയത്തിന് ലളിതമായ മറുപടി\n" +
+    "• <code>/plan &lt;course / days&gt;</code> — സ്റ്റഡി പ്ലാൻ (ഉദാ: <code>/plan BCom S5 7 days</code>)\n\n" +
+    `📚 Study material & WhatsApp groups:\n${LINKTREE_URL}\n(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)`
+  );
+}
+
+async function sendNotesMenu(token, chatId, replyToId) {
+  const mats = await getMaterials();
+  const total = mats.length;
+  const keyboard = [
+    [
+      { text: "📘 Sem 1", callback_data: "mat_sem_1st" },
+      { text: "📘 Sem 2", callback_data: "mat_sem_2nd" },
+      { text: "📘 Sem 3", callback_data: "mat_sem_3rd" },
+    ],
+    [
+      { text: "📗 Sem 4", callback_data: "mat_sem_4th" },
+      { text: "📗 Sem 5", callback_data: "mat_sem_5th" },
+      { text: "📗 Sem 6", callback_data: "mat_sem_6th" },
+    ],
+    [{ text: `📚 All Saved PDFs (${total})`, callback_data: "mat_all" }],
+    [{ text: "🔗 Study Material & WhatsApp Groups", url: LINKTREE_URL }],
+  ];
+  await tgCall(token, "sendMessage", {
+    chat_id: chatId,
+    text:
+      "📚 <b>TCU Study Material Menu</b>\n" +
+      `Telegram Vault-ൽ ഇപ്പോൾ <b>${total}</b> PDF-കൾ ഉണ്ട്.\n` +
+      "നിങ്ങളുടെ സെമസ്റ്റർ തിരഞ്ഞെടുക്കൂ:",
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: keyboard },
+    reply_to_message_id: replyToId || undefined,
+  });
+}
+
+async function handleCallbackQuery(env, cb) {
+  const cbId = cb.id;
+  const data = String(cb.data || "");
+  const chatId = cb?.message?.chat?.id;
+  if (!cbId || !chatId || !data.startsWith("mat_")) return;
+
+  await tgCall(env.TELEGRAM_BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cbId });
+
+  const mats = await getMaterials();
+  let matched = [];
+  let label = "";
+  if (data === "mat_all") {
+    matched = mats.slice(-5);
+    label = "സേവ് ചെയ്ത PDF-കൾ";
+  } else {
+    const semTag = data.replace(/^mat_sem_/, "");
+    matched = mats.filter((m) => Array.isArray(m.tokens) && m.tokens.includes(semTag)).slice(-5);
+    label = `${semTag.toUpperCase()} Semester PDF-കൾ`;
+  }
+
+  if (!matched.length) {
+    await tgCall(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text:
+        `ℹ️ ${label} ഇതുവരെ Telegram Vault-ൽ അപ്‌ലോഡ് ചെയ്തിട്ടില്ല.\n` +
+        `ഒന്നിലധികം group-ൽ join ചെയ്യരുത്! 😊\nStudy material & WhatsApp groups:\n${LINKTREE_URL}`,
+    });
+    return;
+  }
+
+  for (const m of matched) {
+    const cap = [
+      `📄 ${m.caption || m.file_name || "Study Material"}`,
+      m.summary ? `\n📝 സംഗ്രഹം:\n${m.summary}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 1000);
+    await tgCall(env.TELEGRAM_BOT_TOKEN, "sendDocument", {
+      chat_id: chatId,
+      document: m.file_id,
+      caption: cap,
+    });
+  }
+}
+
+async function sendQuizPolls(env, chatId, topic, count, replyToId) {
+  const n = Math.max(1, Math.min(5, count || 1));
+  const cleanTopic = String(topic || "Calicut University General Knowledge").slice(0, 200);
+  const prompt =
+    `Generate exactly ${n} high-quality exam-level multiple-choice question(s) on the topic: '${cleanTopic}'. ` +
+    "Keep language clear for Kerala college students (simple English or bilingual Malayalam+English key terms). " +
+    'Return ONLY a JSON array where each object has exact keys: "question" (max 250 chars), ' +
+    '"options" (array of exactly 4 short strings, max 90 chars each), "correct_index" (integer 0 to 3), ' +
+    '"explanation" (max 170 chars). No markdown fences.';
+
+  const raw = await callGemini(env.GEMINI_API_KEY, prompt, {
+    maxTokens: 750,
+    temperature: 0.4,
+    jsonMode: true,
+  });
+  let mcqs = [];
+  if (raw) {
+    try {
+      const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
+      let parsed = JSON.parse(cleaned);
+      if (parsed && !Array.isArray(parsed)) parsed = parsed.questions || parsed.mcqs || [parsed];
+      if (Array.isArray(parsed)) {
+        mcqs = parsed
+          .filter(
+            (q) =>
+              q &&
+              q.question &&
+              Array.isArray(q.options) &&
+              q.options.length === 4 &&
+              Number.isInteger(Number(q.correct_index)) &&
+              Number(q.correct_index) >= 0 &&
+              Number(q.correct_index) <= 3
+          )
+          .slice(0, n);
+      }
+    } catch {}
+  }
+
+  if (!mcqs.length) {
+    await tgCall(env.TELEGRAM_BOT_TOKEN, "sendMessage", {
+      chat_id: chatId,
+      text: "ക്ഷമിക്കണം, ഇപ്പോൾ ക്വിസ് തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — <code>/quiz Operating System</code> എന്ന് വീണ്ടും ശ്രമിക്കൂ!",
+      parse_mode: "HTML",
+      reply_to_message_id: replyToId,
+    });
+    return;
+  }
+
+  for (let i = 0; i < mcqs.length; i++) {
+    const q = mcqs[i];
+    await tgCall(env.TELEGRAM_BOT_TOKEN, "sendPoll", {
+      chat_id: chatId,
+      question: String(q.question).slice(0, 290),
+      options: q.options.map((o) => String(o).slice(0, 95)),
+      type: "quiz",
+      correct_option_id: Number(q.correct_index),
+      is_anonymous: true,
+      explanation: q.explanation ? String(q.explanation).slice(0, 195) : undefined,
+      reply_to_message_id: i === 0 ? replyToId : undefined,
+    });
+  }
+}
+
+async function queueOwnerCustomPost(env, entry) {
+  if (!env.GITHUB_PAT) return false;
+  const apiBase = `https://api.github.com/repos/${GH_REPO}/contents/state/custom_queue.json`;
+  const headers = {
+    Authorization: `Bearer ${env.GITHUB_PAT}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "tcu-tg-worker",
+  };
+  let existing = [];
+  let sha;
+  try {
+    const getRes = await fetch(apiBase, { headers });
+    if (getRes.ok) {
+      const info = await getRes.json();
+      sha = info.sha;
+      const decoded = atob(String(info.content || "").replace(/\s+/g, ""));
+      const parsed = JSON.parse(decoded);
+      if (Array.isArray(parsed)) existing = parsed;
+    }
+  } catch {}
+  existing.push(entry);
+  const contentB64 = btoa(unescape(encodeURIComponent(JSON.stringify(existing, null, 2) + "\n")));
+  const putRes = await fetch(apiBase, {
+    method: "PUT",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: "chore: queue owner custom post via Telegram webhook",
+      content: contentB64,
+      ...(sha ? { sha } : {}),
+    }),
+  });
+  return putRes.ok;
+}
+
+async function handleUpdate(env, update) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (!token || !update) return;
+
+  if (update.callback_query) {
+    await handleCallbackQuery(env, update.callback_query);
+    return;
+  }
+
+  const msg = update.message;
+  if (!msg || msg?.from?.is_bot) return;
+  const chatId = msg?.chat?.id;
+  const chatType = msg?.chat?.type || "private";
+  const msgId = msg.message_id;
+  const rawText = (msg.text || "").trim();
+  const rawCaption = (msg.caption || "").trim();
+  if (!chatId) return;
+
+  const ownerId = String(env.TELEGRAM_CHAT_ID || "").trim();
+  const isOwnerDm = Boolean(ownerId && chatType === "private" && String(chatId) === ownerId);
+
+  if (isOwnerDm) {
+    const low = rawText.toLowerCase();
+    if (low === "/posthelp" || low === "/help") {
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        reply_to_message_id: msgId,
+        text:
+          "📤 TCU Instant Webhook Bot (Owner Tools):\n\n" +
+          "• /materials — സേവ് ചെയ്ത PDF-കൾ കാണാൻ\n" +
+          "• /notes — Sem 1–6 PDF മെനു\n" +
+          "• /quiz [1-5] <topic> | /answer <doubt> | /plan <course days>\n" +
+          "• /post <news> അല്ലെങ്കിൽ ഫോട്ടോ — GITHUB_PAT സെറ്റ് ചെയ്താൽ ക്യൂവിൽ ചേർക്കും!",
+      });
+      return;
+    }
+    if (low === "/materials") {
+      const mats = await getMaterials();
+      const text = !mats.length
+        ? "📚 ഇതുവരെ PDF-കൾ ഒന്നും സേവ് ചെയ്തിട്ടില്ല."
+        : [`📚 സേവ് ചെയ്ത PDF-കൾ: ${mats.length}`, ...mats.slice(-10).map((m, i) => `${i + 1}. ${m.caption || m.file_name}`)].join("\n");
+      await tgCall(token, "sendMessage", { chat_id: chatId, text: text.slice(0, 3800), reply_to_message_id: msgId });
+      return;
+    }
+    const postMatch = rawText.match(/^(?:\/post|post\s*:)\s*(.+)/is);
+    if ((msg.photo && msg.photo.length) || postMatch) {
+      const ok = await queueOwnerCustomPost(env, {
+        msg_id: msgId,
+        text: postMatch ? postMatch[1].trim() : rawCaption,
+        photo_file_id: msg.photo?.length ? msg.photo[msg.photo.length - 1].file_id : "",
+      });
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        reply_to_message_id: msgId,
+        text: ok
+          ? "✅ കസ്റ്റം പോസ്റ്റ് ക്യൂവിൽ ചേർത്തു! അടുത്ത ഓട്ടോപൈലറ്റ് റണ്ണിൽ TG + IG + YT-ലേക്ക് പബ്ലിഷ് ആകും."
+          : "ℹ️ ഓട്ടോ-ക്യൂ ഓൺ ആക്കാൻ Cloudflare Worker-ൽ GITHUB_PAT (repo+workflow) സീക്രട്ട് കൂടി ചേർക്കൂ.",
+      });
+      return;
+    }
+  }
+
+  if (!rawText) return;
+
+  // Slash commands (works in both DMs & groups; strips @botusername)
+  const cmdMatch = rawText.match(/^\/([a-zA-Z]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/);
+  if (cmdMatch) {
+    const cmd = cmdMatch[1].toLowerCase();
+    const arg = (cmdMatch[2] || "").trim();
+
+    if (cmd === "studyhelp" || cmd === "help" || cmd === "start") {
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        text: studentHelpText(),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_to_message_id: msgId,
+      });
+      return;
+    }
+    if (cmd === "notes") {
+      await sendNotesMenu(token, chatId, msgId);
+      return;
+    }
+    if (cmd === "quiz" || cmd === "mcq") {
+      let n = chatType === "private" ? 3 : 1;
+      let topic = arg;
+      const numMatch = arg.match(/^([1-5])\s+([\s\S]+)$/);
+      if (numMatch) {
+        n = Number(numMatch[1]);
+        topic = numMatch[2].trim();
+      }
+      if (!topic) {
+        await tgCall(token, "sendMessage", {
+          chat_id: chatId,
+          text: "ഉദാഹരണം: <code>/quiz Operating System</code> അല്ലെങ്കിൽ <code>/quiz 3 DBMS</code> എന്ന് അയക്കൂ!",
+          parse_mode: "HTML",
+          reply_to_message_id: msgId,
+        });
+        return;
+      }
+      await sendQuizPolls(env, chatId, topic, n, msgId);
+      return;
+    }
+    if (cmd === "answer") {
+      if (!arg) {
+        await tgCall(token, "sendMessage", {
+          chat_id: chatId,
+          text: "ഉദാഹരണം: <code>/answer What is normalization in DBMS?</code>",
+          parse_mode: "HTML",
+          reply_to_message_id: msgId,
+        });
+        return;
+      }
+      const txt = await callGemini(
+        env.GEMINI_API_KEY,
+        "You are an expert, friendly Calicut University tutor on Telegram. " +
+          "Explain clearly for college exams in simple Malayalam (keep standard English terms in brackets). " +
+          "Short bullet points, max 10 lines (~130 words). Never invent exam dates.\n\n" +
+          `Question: ${arg.slice(0, 500)}`,
+        { maxTokens: 450, temperature: 0.25 }
+      );
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        reply_to_message_id: msgId,
+        text: txt
+          ? `📘 <b>${escapeHtml(arg.slice(0, 90))}</b>\n\n${escapeHtml(txt.slice(0, 3200))}`
+          : "ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — വീണ്ടും ശ്രമിക്കൂ.",
+      });
+      return;
+    }
+    if (cmd === "plan") {
+      if (!arg) {
+        await tgCall(token, "sendMessage", {
+          chat_id: chatId,
+          text: "ഉദാഹരണം: <code>/plan BCom 5th sem 7 days</code>",
+          parse_mode: "HTML",
+          reply_to_message_id: msgId,
+        });
+        return;
+      }
+      const txt = await callGemini(
+        env.GEMINI_API_KEY,
+        "Create a realistic, concise exam study plan for a Calicut University college student. " +
+          "Simple Malayalam with English subject terms, max 12 short lines (~150 words). Never invent exact exam dates.\n\n" +
+          `Goal: ${arg.slice(0, 400)}`,
+        { maxTokens: 500, temperature: 0.3 }
+      );
+      await tgCall(token, "sendMessage", {
+        chat_id: chatId,
+        parse_mode: "HTML",
+        reply_to_message_id: msgId,
+        text: txt
+          ? `🗓 <b>സ്റ്റഡി പ്ലാൻ: ${escapeHtml(arg.slice(0, 80))}</b>\n\n${escapeHtml(txt.slice(0, 3200))}`
+          : "ക്ഷമിക്കണം, ഇപ്പോൾ സ്റ്റഡി പ്ലാൻ തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — വീണ്ടും ശ്രമിക്കൂ.",
+      });
+      return;
+    }
+  }
+
+  // Group filter: only answer questions/study-material requests
+  if (chatType !== "private" && !QUESTION_RE.test(rawText) && !MATERIALS_RE.test(rawText)) {
+    return;
+  }
+
+  // Fast material / capsule / notes reply
+  if (MATERIALS_RE.test(rawText)) {
+    await sendNotesMenu(token, chatId, msgId);
+    return;
+  }
+
+  // General instant Gemini reply grounded with official TCU links
+  const reply = await callGemini(
+    env.GEMINI_API_KEY,
+    "You are the friendly Troll Calicut University (TCU) Telegram assistant. " +
+      "Reply in 1–3 concise, helpful sentences in simple Malayalam (with English terms where natural). " +
+      "Never invent exam dates or official announcements — direct students to https://results.uoc.ac.in or https://pareekshabhavan.uoc.ac.in for official verification. " +
+      `For study materials/WhatsApp groups share ${LINKTREE_URL} and warn: ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!\n\n` +
+      `Student message: ${rawText.slice(0, 600)}`,
+    { maxTokens: 280, temperature: 0.3 }
+  );
+  if (reply) {
+    await tgCall(token, "sendMessage", {
+      chat_id: chatId,
+      text: reply.slice(0, 3500),
+      reply_to_message_id: msgId,
+    });
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/" || url.pathname === "/health") {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          service: "tcu-telegram-instant-webhook",
+          has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
+          has_gemini_key: Boolean(env.GEMINI_API_KEY),
+          has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
+        }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    // One-time browser helper to register Telegram webhook using the encrypted TELEGRAM_BOT_TOKEN
+    if (url.pathname === "/setup") {
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return new Response("Missing TELEGRAM_BOT_TOKEN secret", { status: 400 });
+      }
+      if (!env.WEBHOOK_SECRET) {
+        return new Response("Set WEBHOOK_SECRET first in Worker Variables and Secrets", { status: 400 });
+      }
+      const key = url.searchParams.get("key") || "";
+      if (!timingSafeEqual(key, env.WEBHOOK_SECRET)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const webhookUrl = `${url.origin}/webhook`;
+      const res = await tgCall(env.TELEGRAM_BOT_TOKEN, "setWebhook", {
+        url: webhookUrl,
+        secret_token: env.WEBHOOK_SECRET,
+        allowed_updates: ["message", "callback_query"],
+        drop_pending_updates: false,
+      });
+      return new Response(JSON.stringify({ webhookUrl, telegram: res }, null, 2), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url.pathname === "/webhook" && request.method === "POST") {
+      if (env.WEBHOOK_SECRET) {
+        const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+        if (!timingSafeEqual(hdr, env.WEBHOOK_SECRET)) {
+          return new Response("Forbidden", { status: 403 });
+        }
+      }
+      const update = await request.json().catch(() => null);
+      if (update) {
+        // Respond 200 OK to Telegram immediately and process in background (<1–2s!)
+        ctx.waitUntil(handleUpdate(env, update));
+      }
+      return new Response("ok", { status: 200 });
+    }
+
+    return new Response("Not Found", { status: 404 });
+  },
+};

@@ -958,9 +958,12 @@ def main() -> int:
         print("[INFO] INSTAGRAM_ACCESS_TOKEN not set — skipping IG auto-reply.")
 
     if tg_token:
-        t_cnt = handle_telegram_messages(state, tg_token)
-        print(f"[SUMMARY] Telegram replies: {t_cnt}")
-        total += t_cnt
+        if os.environ.get("TG_WEBHOOK_MODE", "").strip().lower() in ("1", "true", "yes"):
+            print("[INFO] Telegram polling skipped (TG_WEBHOOK_MODE enabled — handled by Cloudflare Worker webhook).")
+        else:
+            t_cnt = handle_telegram_messages(state, tg_token)
+            print(f"[SUMMARY] Telegram replies: {t_cnt}")
+            total += t_cnt
     else:
         print("[INFO] TELEGRAM_BOT_TOKEN not set — skipping Telegram auto-reply.")
 
