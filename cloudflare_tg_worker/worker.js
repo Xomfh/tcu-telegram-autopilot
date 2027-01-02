@@ -2,31 +2,44 @@
  * Troll Calicut University (TCU) — Instant (~1–2s) Telegram Webhook Worker
  * Platform: Cloudflare Workers (Free Tier: 100,000 req/day, no card required)
  *
- * Required Encrypted Secrets in Cloudflare Worker Settings -> Variables and Secrets:
- *   - TELEGRAM_BOT_TOKEN  (from @BotFather)
- *   - GEMINI_API_KEY      (from Google AI Studio)
- * Optional Secrets / Variables:
- *   - TELEGRAM_CHAT_ID    (owner private chat ID, for /posthelp & /materials)
- *   - WEBHOOK_SECRET      (random string; secures Telegram webhook & /setup endpoint)
- *   - GITHUB_PAT          (optional classic PAT with repo+workflow scope to save owner PDFs /post into repo queue)
+ * Features:
+ * - Natural, complete Malayalam replies (thinking-part safe + generous token budgets, no 3-word truncation!)
+ * - Politely asks clarifying questions on unclear/gibberish/incomplete messages (e.g. "2020 update")
+ * - Automatically attaches matching (or latest) TCU YouTube video link via public RSS feed
+ * - `/notes` Sem 1–6 inline keyboard browsing live `state/materials.json`
+ * - `/quiz [1-5] <topic>` & `/mcq [1-5] <topic>` native Telegram Quiz Polls
+ * - `/answer <doubt>` & `/plan <course / days>`
+ * - Owner tools (`/posthelp`, `/materials`, optional `/post` via `GITHUB_PAT`)
+ * - Bulletproof fallback when Gemini is temporarily rate-limited (never silent!)
  */
 
 const LINKTREE_URL = "https://linktr.ee/troll_calicut_university";
-const TG_UG = "@Troll_Calicut_University";
-const TG_PG = "@UG_PG_Entrance_Assistance_TCU";
+const RESULTS_URL = "https://results.uoc.ac.in";
+const PB_NOTIF_URL = "https://pareekshabhavan.uoc.ac.in";
+const YT_CHANNEL_ID = "UCYChuvMXnfud0eDWH3Fdi7w";
+const YT_CHANNEL_URL = "https://www.youtube.com/@trollcalicutuniversity";
+const YT_RSS_URL = `https://www.youtube.com/feeds/videos.xml?channel_id=${YT_CHANNEL_ID}`;
 const MATERIALS_RAW_URL =
   "https://raw.githubusercontent.com/Xomfh/tcu-telegram-autopilot/main/state/materials.json";
 const GH_REPO = "Xomfh/tcu-telegram-autopilot";
 
-// Tiny in-isolate cache for materials.json & active Gemini model
+// Tiny in-isolate caches
 let materialsCache = { ts: 0, items: [] };
 let geminiModelCache = { ts: 0, models: [] };
+let ytCache = { ts: 0, items: [] };
 
 const QUESTION_RE =
   /(\?|eppol|eppo|eann|ethu|enth|engane|undo|unda|venam|kittumo|result|timetable|hall\s*ticket|revaluation|exam|admission|allotment|syllabus|notes?|pdf|capsule|pyq|സിലബസ്|റിസൾട്ട്|പരീക്ഷ|നോട്ട്|ക്യാപ്സൂൾ|എപ്പോൾ|എങ്ങനെ|ഉണ്ടോ|കിട്ടുമോ)/i;
 
 const MATERIALS_RE =
   /(capsule|ക്യാപ്സൂൾ|notes?|നോട്ട്|നോട്സ്|pyq|\bqp\b|question\s*paper|ചോദ്യപേപ്പർ|syllabus|സിലബസ്|pdf|പിഡിഎഫ്|study\s*material|മെറ്റീരിയൽ|module|മോഡ്യൂൾ|handwritten|guide)/i;
+
+const YT_STOP_WORDS = new Set([
+  "the", "and", "for", "with", "calicut", "university", "uoc", "tcu", "troll",
+  "daily", "news", "updates", "update", "fyugp", "link", "links", "notes", "note",
+  "pdf", "group", "whatsapp", "telegram", "join", "pls", "please", "send", "bro",
+  "പ്രധാന", "വാർത്തകൾ", "അപ്ഡേറ്റ്സ്", "ലിങ്ക്", "ഗ്രൂപ്പ്", "നോട്ട്", "നോട്സ്", "പിഡിഎഫ്",
+]);
 
 function timingSafeEqual(a, b) {
   const sa = String(a || "");
@@ -44,6 +57,20 @@ function escapeHtml(text) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;");
+}
+
+function decodeXmlEntities(s) {
+  return String(s || "")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'");
+}
+
+function tokenize(text) {
+  const matches = String(text || "").toLowerCase().match(/[a-z0-9\u0D00-\u0D7F]{2,}/g) || [];
+  return new Set(matches.filter((w) => !YT_STOP_WORDS.has(w)));
 }
 
 async function tgCall(token, method, body) {
@@ -73,6 +100,64 @@ async function getMaterials() {
   return materialsCache.items || [];
 }
 
+async function getRecentYouTubeVideos() {
+  const now = Date.now();
+  if (now - ytCache.ts < 10 * 60 * 1000 && ytCache.items.length > 0) {
+    return ytCache.items;
+  }
+  try {
+    const r = await fetch(YT_RSS_URL, { cf: { cacheTtl: 300 } });
+    if (r.ok) {
+      const xml = await r.text();
+      const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
+      const items = [];
+      for (const entry of entries.slice(0, 15)) {
+        const vid = (entry.match(/<yt:videoId>([^<]+)<\/yt:videoId>/) || [])[1]?.trim();
+        const titleRaw = (entry.match(/<title>([^<]+)<\/title>/) || [])[1]?.trim() || "";
+        if (vid) {
+          items.push({
+            id: vid,
+            title: decodeXmlEntities(titleRaw),
+            url: `https://youtu.be/${vid}`,
+          });
+        }
+      }
+      if (items.length) {
+        ytCache = { ts: now, items };
+        return items;
+      }
+    }
+  } catch {}
+  return ytCache.items || [];
+}
+
+async function getYoutubeVideoLink(queryText = "") {
+  const videos = await getRecentYouTubeVideos();
+  if (!videos.length) {
+    return { url: YT_CHANNEL_URL, label: "YouTube ചാനൽ", matched: false };
+  }
+  const qTokens = tokenize(queryText);
+  if (qTokens.size > 0) {
+    let bestScore = 0;
+    let bestVid = null;
+    for (const v of videos) {
+      const vTokens = tokenize(v.title);
+      let overlap = 0;
+      for (const t of qTokens) {
+        if (vTokens.has(t)) overlap++;
+      }
+      if (overlap > bestScore) {
+        bestScore = overlap;
+        bestVid = v;
+      }
+    }
+    if (bestVid && bestScore >= 1) {
+      return { url: bestVid.url, label: "ബന്ധപ്പെട്ട YouTube വീഡിയോ", matched: true };
+    }
+  }
+  return { url: videos[0].url, label: "പുതിയ YouTube വീഡിയോ", matched: false };
+}
+
 async function getGeminiModels(apiKey) {
   const now = Date.now();
   if (now - geminiModelCache.ts < 6 * 60 * 60 * 1000 && geminiModelCache.models.length > 0) {
@@ -88,9 +173,8 @@ async function getGeminiModels(apiKey) {
       const found = (data.models || [])
         .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
         .map((m) => String(m.name || "").replace(/^models\//, ""))
-        .filter((n) => /gemini-.*flash/i.test(n) && !/image|tts|audio|live|thinking/i.test(n));
+        .filter((n) => /gemini-.*flash/i.test(n) && !/image|tts|audio|live|omni/i.test(n));
       if (found.length) {
-        // Prefer newest 3.x / 2.5 flash models
         found.sort((a, b) => (b.includes("3-") ? 1 : 0) - (a.includes("3-") ? 1 : 0));
         geminiModelCache = { ts: now, models: [...new Set([...found, ...defaults])].slice(0, 4) };
         return geminiModelCache.models;
@@ -100,30 +184,64 @@ async function getGeminiModels(apiKey) {
   return defaults;
 }
 
-async function callGemini(apiKey, prompt, { maxTokens = 450, temperature = 0.3, jsonMode = false } = {}) {
+function extractGeminiText(json) {
+  const parts = json?.candidates?.[0]?.content?.parts || [];
+  // Skip hidden thinking parts so only the actual user-facing answer is returned!
+  const textParts = parts
+    .filter((p) => !p?.thought && typeof p?.text === "string" && p.text.trim())
+    .map((p) => p.text);
+  return textParts.join("").trim();
+}
+
+async function callGemini(
+  apiKey,
+  prompt,
+  { systemPrompt = "", maxTokens = 1200, temperature = 0.3, jsonMode = false } = {}
+) {
   if (!apiKey) return null;
   const models = await getGeminiModels(apiKey);
-  const genCfg = { maxOutputTokens: maxTokens, temperature };
-  if (jsonMode) genCfg.responseMimeType = "application/json";
 
   for (const model of models.slice(0, 3)) {
-    try {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: genCfg,
-          }),
+    // Try disabling hidden thinking tokens first (prevents truncated 3-word replies on Flash 2.5/3!),
+    // then retry once without thinkingConfig if a model rejects the field.
+    const configs = [{ includeThinkingOff: true }, { includeThinkingOff: false }];
+    for (const opt of configs) {
+      const genCfg = { maxOutputTokens: maxTokens, temperature };
+      if (jsonMode) genCfg.responseMimeType = "application/json";
+      if (opt.includeThinkingOff) {
+        genCfg.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const body = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: genCfg,
+      };
+      if (systemPrompt) {
+        body.system_instruction = { parts: [{ text: systemPrompt }] };
+      }
+
+      try {
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        );
+        if (r.status === 400 && opt.includeThinkingOff) {
+          // Model doesn't support thinkingConfig — retry without it
+          continue;
         }
-      );
-      if (!r.ok) continue;
-      const j = await r.json();
-      const txt = j?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (txt) return txt;
-    } catch {}
+        if (!r.ok) break;
+        const j = await r.json();
+        const txt = extractGeminiText(j);
+        if (txt) return txt;
+        break;
+      } catch {
+        break;
+      }
+    }
   }
   return null;
 }
@@ -134,7 +252,7 @@ function studentHelpText() {
     "• <code>/notes</code> — സെമസ്റ്റർ തിരിച്ച് PDF മെനു തുറക്കാൻ\n" +
     "• <code>/quiz &lt;topic&gt;</code> — Interactive Quiz Poll (ഉദാ: <code>/quiz 3 DBMS</code>)\n" +
     "• <code>/mcq &lt;topic&gt;</code> — Multiple-choice ചോദ്യം\n" +
-    "• <code>/answer &lt;doubt&gt;</code> — വിഷയ സംശയത്തിന് ലളിതമായ മറുപടി\n" +
+    "• <code>/answer &lt;doubt&gt;</code> — വിഷയ സംശയത്തിന് വിശദമായ മറുപടി\n" +
     "• <code>/plan &lt;course / days&gt;</code> — സ്റ്റഡി പ്ലാൻ (ഉദാ: <code>/plan BCom S5 7 days</code>)\n\n" +
     `📚 Study material & WhatsApp groups:\n${LINKTREE_URL}\n(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)`
   );
@@ -226,7 +344,7 @@ async function sendQuizPolls(env, chatId, topic, count, replyToId) {
     '"explanation" (max 170 chars). No markdown fences.';
 
   const raw = await callGemini(env.GEMINI_API_KEY, prompt, {
-    maxTokens: 750,
+    maxTokens: 1600,
     temperature: 0.4,
     jsonMode: true,
   });
@@ -353,7 +471,7 @@ async function handleUpdate(env, update) {
       const text = !mats.length
         ? "📚 ഇതുവരെ PDF-കൾ ഒന്നും സേവ് ചെയ്തിട്ടില്ല."
         : [`📚 സേവ് ചെയ്ത PDF-കൾ: ${mats.length}`, ...mats.slice(-10).map((m, i) => `${i + 1}. ${m.caption || m.file_name}`)].join("\n");
-      await tgCall(token, "sendMessage", { chat_id: chatId, text: text.slice(0, 3800), reply_to_message_id: msgId });
+      await tgCall(token, "sendMessage", { chat_id: chatId, text: text.slice(0, 3900), reply_to_message_id: msgId });
       return;
     }
     const postMatch = rawText.match(/^(?:\/post|post\s*:)\s*(.+)/is);
@@ -428,19 +546,24 @@ async function handleUpdate(env, update) {
       }
       const txt = await callGemini(
         env.GEMINI_API_KEY,
-        "You are an expert, friendly Calicut University tutor on Telegram. " +
-          "Explain clearly for college exams in simple Malayalam (keep standard English terms in brackets). " +
-          "Short bullet points, max 10 lines (~130 words). Never invent exam dates.\n\n" +
-          `Question: ${arg.slice(0, 500)}`,
-        { maxTokens: 450, temperature: 0.25 }
+        `Question: ${arg.slice(0, 700)}`,
+        {
+          systemPrompt:
+            "You are an expert, friendly Calicut University tutor on Telegram. " +
+            "Explain clearly for college exams in natural Malayalam (keep standard English technical terms in brackets). " +
+            "Use clean short paragraphs or bullet points as appropriate so the student understands completely (do not truncate mid-sentence). " +
+            "Never invent official exam dates or university notifications.",
+          maxTokens: 1400,
+          temperature: 0.25,
+        }
       );
       await tgCall(token, "sendMessage", {
         chat_id: chatId,
         parse_mode: "HTML",
         reply_to_message_id: msgId,
         text: txt
-          ? `📘 <b>${escapeHtml(arg.slice(0, 90))}</b>\n\n${escapeHtml(txt.slice(0, 3200))}`
-          : "ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — വീണ്ടും ശ്രമിക്കൂ.",
+          ? `📘 <b>${escapeHtml(arg.slice(0, 90))}</b>\n\n${escapeHtml(txt.slice(0, 3700))}`
+          : "ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — കുറച്ചുകഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കൂ.",
       });
       return;
     }
@@ -456,18 +579,24 @@ async function handleUpdate(env, update) {
       }
       const txt = await callGemini(
         env.GEMINI_API_KEY,
-        "Create a realistic, concise exam study plan for a Calicut University college student. " +
-          "Simple Malayalam with English subject terms, max 12 short lines (~150 words). Never invent exact exam dates.\n\n" +
-          `Goal: ${arg.slice(0, 400)}`,
-        { maxTokens: 500, temperature: 0.3 }
+        `Goal: ${arg.slice(0, 500)}`,
+        {
+          systemPrompt:
+            "Create a realistic, well-structured exam study plan for a Calicut University college student. " +
+            "Use natural Malayalam with English subject terms where helpful. " +
+            "Organize day-by-day blocks, revision, and PYQ practice clearly without cutting off. " +
+            "Never invent exact official exam dates.",
+          maxTokens: 1600,
+          temperature: 0.3,
+        }
       );
       await tgCall(token, "sendMessage", {
         chat_id: chatId,
         parse_mode: "HTML",
         reply_to_message_id: msgId,
         text: txt
-          ? `🗓 <b>സ്റ്റഡി പ്ലാൻ: ${escapeHtml(arg.slice(0, 80))}</b>\n\n${escapeHtml(txt.slice(0, 3200))}`
-          : "ക്ഷമിക്കണം, ഇപ്പോൾ സ്റ്റഡി പ്ലാൻ തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — വീണ്ടും ശ്രമിക്കൂ.",
+          ? `🗓 <b>സ്റ്റഡി പ്ലാൻ: ${escapeHtml(arg.slice(0, 80))}</b>\n\n${escapeHtml(txt.slice(0, 3700))}`
+          : "ക്ഷമിക്കണം, ഇപ്പോൾ സ്റ്റഡി പ്ലാൻ തയ്യാറാക്കാൻ കഴിഞ്ഞില്ല — കുറച്ചുകഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കൂ.",
       });
       return;
     }
@@ -478,29 +607,57 @@ async function handleUpdate(env, update) {
     return;
   }
 
-  // Fast material / capsule / notes reply
+  // Fast material / capsule / notes menu
   if (MATERIALS_RE.test(rawText)) {
     await sendNotesMenu(token, chatId, msgId);
     return;
   }
 
-  // General instant Gemini reply grounded with official TCU links
-  const reply = await callGemini(
+  // Fetch matching/latest TCU YouTube video link to attach cleanly
+  const yt = await getYoutubeVideoLink(rawText);
+
+  // Full natural Gemini reply — handles both clear questions AND unclear/gibberish messages gracefully!
+  const systemPrompt =
+    "You are the friendly, knowledgeable Telegram assistant for 'Troll Calicut University (TCU)'.\n" +
+    "Rules:\n" +
+    "1. Reply in clear, natural, complete Malayalam (keep common English academic terms where natural).\n" +
+    "2. Adapt your length naturally to the question — a short helpful paragraph for a simple question, or a fuller well-structured paragraph/bullets when more detail is needed. NEVER cut off or reply with just 2–3 random words.\n" +
+    "3. IMPORTANT — Unclear / incomplete / gibberish / vague messages (for example: just '2020 update', random letters, half-finished sentences, or unclear context): DO NOT guess or give a weird unrelated answer! Instead, politely say that you didn't fully understand what they meant, and ask them to clarify clearly (for example: ഏത് കോഴ്സ്/സെമസ്റ്റർ/വർഷം, റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സിലബസ് / സ്റ്റഡി മെറ്റീരിയൽ എന്നിവയിൽ ഏതാണ് വേണ്ടത്?), with 1–2 short example messages so they can reply easily.\n" +
+    "4. Never invent exact exam dates, results, fees, or deadlines — guide students to check official portals when needed:\n" +
+    `   • Results: ${RESULTS_URL}\n` +
+    `   • Notifications & Timetables: ${PB_NOTIF_URL}\n` +
+    `   • Study Materials & WhatsApp Groups: ${LINKTREE_URL} (warn: ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n` +
+    "5. Do NOT include any YouTube URL yourself (the system will attach the latest/matching TCU YouTube video link automatically below your answer if helpful).";
+
+  const aiReply = await callGemini(
     env.GEMINI_API_KEY,
-    "You are the friendly Troll Calicut University (TCU) Telegram assistant. " +
-      "Reply in 1–3 concise, helpful sentences in simple Malayalam (with English terms where natural). " +
-      "Never invent exam dates or official announcements — direct students to https://results.uoc.ac.in or https://pareekshabhavan.uoc.ac.in for official verification. " +
-      `For study materials/WhatsApp groups share ${LINKTREE_URL} and warn: ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!\n\n` +
-      `Student message: ${rawText.slice(0, 600)}`,
-    { maxTokens: 280, temperature: 0.3 }
+    `Student message: ${rawText.slice(0, 800)}`,
+    { systemPrompt, maxTokens: 1200, temperature: 0.35 }
   );
-  if (reply) {
-    await tgCall(token, "sendMessage", {
-      chat_id: chatId,
-      text: reply.slice(0, 3500),
-      reply_to_message_id: msgId,
-    });
+
+  // Bulletproof fallback if Gemini is temporarily busy (429/503) — NEVER stay silent or send gibberish!
+  let finalText = aiReply;
+  if (!finalText) {
+    finalText =
+      "നിങ്ങൾ അയച്ച മെസ്സേജ് വ്യക്തമായി മനസ്സിലാക്കാനായില്ല അല്ലെങ്കിൽ സെർവർ ഇപ്പോൾ തിരക്കിലാണ്. 😊\n\n" +
+      "കൃത്യമായ മറുപടി തരാൻ നിങ്ങളുടെ കോഴ്സ്, സെമസ്റ്റർ, പിന്നെ എന്താണ് വേണ്ടത് (റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സ്റ്റഡി മെറ്റീരിയൽ / സംശയം) എന്ന് കുറച്ച് വ്യക്തമായി ഒന്ന് അയക്കാമോ?\n\n" +
+      "ഉദാഹരണം:\n" +
+      "• BCom 3rd sem result എപ്പോൾ വരും?\n" +
+      "• /notes അല്ലെങ്കിൽ /quiz DBMS\n\n" +
+      `ഔദ്യോഗിക പോർട്ടലുകൾ:\n• റിസൾട്ട്: ${RESULTS_URL}\n• നോട്ടിഫിക്കേഷൻ: ${PB_NOTIF_URL}\n• സ്റ്റഡി മെറ്റീരിയൽ: ${LINKTREE_URL} (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)`;
   }
+
+  // Attach matching or latest TCU YouTube video cleanly
+  if (yt?.url && !finalText.includes(yt.url)) {
+    finalText += `\n\n▶️ ${yt.label}: ${yt.url}`;
+  }
+
+  await tgCall(token, "sendMessage", {
+    chat_id: chatId,
+    text: finalText.slice(0, 3900),
+    reply_to_message_id: msgId,
+    disable_web_page_preview: false,
+  });
 }
 
 export default {
@@ -512,6 +669,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
+          version: "2.0",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
@@ -553,7 +711,6 @@ export default {
       }
       const update = await request.json().catch(() => null);
       if (update) {
-        // Respond 200 OK to Telegram immediately and process in background (<1–2s!)
         ctx.waitUntil(handleUpdate(env, update));
       }
       return new Response("ok", { status: 200 });

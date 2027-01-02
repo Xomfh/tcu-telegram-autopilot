@@ -476,8 +476,11 @@ def _try_gemini_reply(text: str, platform: str = "") -> Optional[str]:
         "Use Google Search (if available) and the live University of Calicut updates below to verify the latest facts "
         "(prefer official domains: uoc.ac.in, results.uoc.ac.in, pareekshabhavan.uoc.ac.in, "
         "admission.uoc.ac.in, cdoe.uoc.ac.in, and trusted Kerala news). "
-        "Reply in VERY SIMPLE, SHORT, natural Malayalam — strictly 1 to 2 short lines (max ~45 words). "
-        "Include the exact official link if helpful. No long explanations, no bullet dumps. "
+        "Reply in clear, natural Malayalam matching the student's question — a crisp line for a simple query, "
+        "or a complete short paragraph when more detail helps (never cut off mid-sentence). "
+        "If the message is unclear, incomplete, vague, or gibberish (e.g. just '2020 update' or random letters), "
+        "DO NOT guess — politely ask in natural Malayalam what exact detail they need (course/semester/year and whether result/timetable/notification/notes). "
+        "Include the exact official link if helpful. "
         "NEVER guess or invent exam dates, deadlines, fees, or results you could not verify; "
         "if unsure, share the relevant official portal link: "
         f"Results ({RESULTS_URL}), Notifications ({PB_NOTIF_URL}), Time Tables ({PB_TT_URL}), "
@@ -499,41 +502,49 @@ def _try_gemini_reply(text: str, platform: str = "") -> Optional[str]:
     for use_search in ([True, False] if use_search_default else [False]):
         for model in models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload: dict = {
-                "system_instruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
-                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 200},
-            }
-            if use_search:
-                payload["tools"] = [{"google_search": {}}]
-            try:
-                resp = requests.post(url, json=payload, timeout=20)
-                if resp.status_code == 404:
-                    continue
-                if resp.status_code != 200:
-                    try:
-                        emsg = resp.json().get("error", {}).get("message", "")[:140]
-                    except Exception:
-                        emsg = ""
-                    print(f"[INFO] Gemini {model} (search={use_search}) HTTP {resp.status_code}: {emsg}")
-                    if use_search and resp.status_code == 429:
-                        _SEARCH_GROUNDING_AVAILABLE = False
+            for disable_thinking in (True, False):
+                gen_cfg: dict = {"temperature": 0.25, "maxOutputTokens": 900}
+                if disable_thinking:
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                payload: dict = {
+                    "system_instruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": text[:600]}]}],
+                    "generationConfig": gen_cfg,
+                }
+                if use_search:
+                    payload["tools"] = [{"google_search": {}}]
+                try:
+                    resp = requests.post(url, json=payload, timeout=20)
+                    if resp.status_code == 400 and disable_thinking:
+                        continue
+                    if resp.status_code == 404:
                         break
-                    continue
-                data = resp.json()
-                reply = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                if reply:
-                    print(f"[INFO] Gemini reply OK (model={model}, search={use_search}).")
-                    return reply[:700]
-            except Exception as exc:
-                print(f"[INFO] Gemini {model} (search={use_search}) error ({type(exc).__name__}).")
-                continue
+                    if resp.status_code != 200:
+                        try:
+                            emsg = resp.json().get("error", {}).get("message", "")[:140]
+                        except Exception:
+                            emsg = ""
+                        print(f"[INFO] Gemini {model} (search={use_search}) HTTP {resp.status_code}: {emsg}")
+                        if use_search and resp.status_code == 429:
+                            _SEARCH_GROUNDING_AVAILABLE = False
+                            break
+                        break
+                    data = resp.json()
+                    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    reply = "".join(
+                        p.get("text", "")
+                        for p in parts
+                        if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+                    ).strip()
+                    if reply:
+                        print(f"[INFO] Gemini reply OK (model={model}, search={use_search}).")
+                        return reply[:900]
+                    break
+                except Exception as exc:
+                    print(f"[INFO] Gemini {model} (search={use_search}) error ({type(exc).__name__}).")
+                    break
+            if use_search and not _SEARCH_GROUNDING_AVAILABLE:
+                break
     return None
 
 
