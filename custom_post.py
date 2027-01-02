@@ -327,9 +327,9 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
             clean_poster_text = re.sub(r"\s+", " ", raw_text.replace("*", "")).strip()
             if len(clean_poster_text) > 260:
                 window = clean_poster_text[:260]
-                last_dot = max(window.rfind("."), window.rfind("!"), window.rfind("?"))
-                if last_dot >= 120:
-                    clean_poster_text = window[: last_dot + 1].strip()
+                sent_ends = [m.end() for m in re.finditer(r"[.!?]+(?=\s)", window) if m.end() >= 100]
+                if sent_ends:
+                    clean_poster_text = window[: sent_ends[-1]].strip()
                 else:
                     clean_poster_text = window.rsplit(" ", 1)[0].strip(" ,:-.") + "..."
             render_update_poster(

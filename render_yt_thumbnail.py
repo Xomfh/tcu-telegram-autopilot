@@ -200,23 +200,51 @@ def _extract_calendar_badge(text: str, date_badge: str) -> tuple[str, str]:
     return "NEW", "UPDATE"
 
 
-def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -> dict[str, str]:
-    full = " ".join(x.strip() for x in raw_lines if x and x.strip())
-    full = re.sub(r"[*🚨📢🤔📌🔔➡️✅]+", " ", full)
-    full = re.sub(r"https?://\S+", "", full)
-    full = re.sub(r"\s+", " ", full).strip()
+def _split_real_sentences(text: str) -> list[str]:
+    """Split on newlines or .!? followed by whitespace, never inside initials like എസ്.എഫ്.ഐ."""
+    raw_parts = re.split(r"(?:\n+|(?<=[.!?])\s+)", text or "")
+    # Merge pieces where previous piece ends with a short dotted initial (e.g. എസ്.എഫ്.)
+    out: list[str] = []
+    for p in raw_parts:
+        clean = p.strip(" \t\r\n,:;-–—")
+        if not clean:
+            continue
+        if out and len(clean) <= 10 and re.search(r"[.!?]$", out[-1]) and len(out[-1].split()[-1]) <= 6:
+            out[-1] = f"{out[-1]} {clean}"
+        else:
+            out.append(clean.rstrip("."))
+    return [x.strip(" .,:;-–—") for x in out if x.strip(" .,:;-–—")]
 
-    # Split sentences cleanly for line1/hero vs highlight vs footer
-    clauses = [c.strip(" .,:;-–—") for c in re.split(r"[.!?\n]+", full) if c.strip(" .,:;-–—")]
+
+def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -> dict[str, str]:
+    cleaned_lines = []
+    for x in raw_lines:
+        if not x or not x.strip():
+            continue
+        s = re.sub(r"[*🚨📢🤔📌🔔➡️✅]+", " ", x)
+        s = re.sub(r"https?://\S+", "", s)
+        s = re.sub(r"[ \t]+", " ", s).strip()
+        if s:
+            cleaned_lines.append(s)
+    full_multiline = "\n".join(cleaned_lines)
+    full = re.sub(r"\s+", " ", full_multiline).strip()
+
+    # Preserve newlines when splitting so title line stays intact on news posts
+    clauses = _split_real_sentences(full_multiline)
     primary = clauses[0] if clauses else "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പുതിയ അപ്ഡേറ്റ്"
     secondary = clauses[1] if len(clauses) > 1 else ""
     tertiary = clauses[2] if len(clauses) > 2 else ""
 
-    # Detect hero keyword & kicker badge
+    # Include campus/election keywords locally without disturbing global tuple order
+    extra_keywords = (
+        ("യൂണിയൻ തിരഞ്ഞെടുപ്പ്", "CAMPUS ELECTION"),
+        ("തിരഞ്ഞെടുപ്പ്", "ELECTION UPDATE"),
+        ("യൂണിയൻ", "CAMPUS NEWS"),
+    )
     kicker = sub_label.upper().strip() or "LATEST UPDATE"
     hero_word = ""
     line1 = ""
-    for kw, kick in _HERO_KEYWORDS:
+    for kw, kick in (*_HERO_KEYWORDS, *extra_keywords):
         idx = primary.lower().find(kw.lower())
         if idx != -1:
             kicker = kick
@@ -224,20 +252,30 @@ def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -
             match_word = primary[idx : idx + len(kw)].strip()
             after = primary[idx + len(kw) :].strip(" .,:;-")
             if before:
-                line1 = _trim_words(before, 26)
+                line1 = _trim_words(before, 28)
                 hero_word = _trim_words(match_word, 16)
-                if after and not secondary:
+                if after and len(after) >= 12:
+                    secondary = after
+                elif after and not secondary:
                     secondary = after
             else:
-                line1 = _trim_words(match_word, 24)
-                hero_word = _trim_words(after.split()[0] if after else "അപ്ഡേറ്റ്", 16)
+                # Keyword is at start of headline — put remainder cleanly as highlight/line2
+                line1 = _trim_words(match_word, 26)
+                if after:
+                    if not secondary:
+                        secondary = after
+                    hero_word = _trim_words(after.split()[-1], 16)
+                    if len(after.split()) <= 3:
+                        hero_word = _trim_words(after, 18)
+                else:
+                    hero_word = "അപ്ഡേറ്റ്"
             break
 
     if not hero_word:
         words = primary.split()
         if len(words) >= 3:
             split = max(1, len(words) - 1)
-            line1 = _trim_words(" ".join(words[:split]), 26)
+            line1 = _trim_words(" ".join(words[:split]), 28)
             hero_word = _trim_words(words[-1], 16)
         elif len(words) == 2:
             line1 = _trim_words(words[0], 20)
@@ -246,15 +284,18 @@ def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -
             line1 = "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി"
             hero_word = _trim_words(primary or "അപ്ഡേറ്റ്", 16)
 
-    highlight = _trim_words(secondary, 36) if secondary else ""
+    # Extra guard: never allow a tiny dotted fragment as the main hero word
+    if len(hero_word.strip(".")) <= 2:
+        hero_word = "അപ്ഡേറ്റ്"
+
+    highlight = _trim_words(secondary, 44) if secondary else ""
     if not highlight:
-        # Look for date phrase inside full text
         m_dt = re.search(
             r"((?:ജനുവരി|ഫെബ്രുവരി|മാർച്ച്|ഏപ്രിൽ|മെയ്|ജൂൺ|ജൂലൈ|ഓഗസ്റ്റ്|സെപ്റ്റംബർ|ഒക്ടോബർ|നവംബർ|ഡിസംബർ)\s+\d{1,2}[^.,!?]{0,22})",
             full,
         )
         if m_dt:
-            highlight = _trim_words(m_dt.group(1), 36)
+            highlight = _trim_words(m_dt.group(1), 42)
         elif date_badge:
             highlight = f"{date_badge} • പ്രധാന അപ്ഡേറ്റ്"
         else:
@@ -264,6 +305,9 @@ def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -
         footer = "റെഗുലർ • സപ്ലിമെന്ററി • ഇംപ്രൂവ്മെന്റ്"
     elif "3-വർഷ" in full or "4-വർഷ" in full or "fyugp" in full.lower():
         footer = "3-വർഷ • 4-വർഷ പ്രോഗ്രാമുകൾ"
+    elif "തിരഞ്ഞെടുപ്പ്" in full or "വോട്ടെണ്ണൽ" in full or "വോട്ടെടുപ്പ്" in full:
+        m_poll = re.search(r"((?:ജനുവരി|ഫെബ്രുവരി|മാർച്ച്|ഏപ്രിൽ|മെയ്|ജൂൺ|ജൂലൈ|ഓഗസ്റ്റ്|സെപ്റ്റംബർ|ഒക്ടോബർ|നവംബർ|ഡിസംബർ)\s+\d{1,2}-ന്)", full)
+        footer = f"{m_poll.group(1)} വോട്ടെടുപ്പ് • കൂടുതൽ വിവരങ്ങൾ ഉടൻ" if m_poll else "കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി ക്യാമ്പസ് വാർത്ത"
     elif tertiary:
         footer = _trim_words(tertiary, 50)
     elif "ഘട്ടം ഘട്ട" in full:
