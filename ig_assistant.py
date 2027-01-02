@@ -143,7 +143,7 @@ def match_comment_trigger(comment_text: str, post_caption: str = "") -> Optional
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
                 "ഇവിടെ DM-ൽ 'quiz DBMS', 'answer <doubt>', അല്ലെങ്കിൽ 'plan BCom S5 7 days' എന്ന് ചോദിക്കാം 😊"
             )[:IG_MAX_LEN],
-            "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & സ്റ്റഡി മെറ്റീരിയൽ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്! (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്)",
+            "public_ok": "Done! Check DM",
             "public_fallback": (
                 f"▶️ {yt_label}: {yt_url}\n"
                 f"📚 Study Material & Groups: {LINKTREE_URL} "
@@ -162,7 +162,7 @@ def match_comment_trigger(comment_text: str, post_caption: str = "") -> Optional
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
                 "സംശയങ്ങൾക്കും ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
             )[:IG_MAX_LEN],
-            "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & ലിങ്ക് ട്രീ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്!",
+            "public_ok": "Done! Check DM",
             "public_fallback": (
                 f"▶️ {yt_label}: {yt_url}\n"
                 f"🔗 Links & Groups: {LINKTREE_URL} "
