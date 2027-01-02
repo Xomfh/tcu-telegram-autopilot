@@ -310,14 +310,16 @@ def handle_instagram_dms(
         msgs = (conv.get("messages") or {}).get("data", [])
         if not msgs:
             continue
-        newest = msgs[0]
+        msgs_sorted = sorted(msgs, key=lambda m: str(m.get("created_time", "")), reverse=True)
+        newest = msgs_sorted[0]
         msg_id = str(newest.get("id", ""))
         if not msg_id or msg_id in replied:
             continue
         sender_id = str((newest.get("from") or {}).get("id", ""))
         if not sender_id or sender_id in (page_id, ig_user_id):
             continue
-        if not _is_within_24h(newest.get("created_time", "")):
+        msg_ts = str(newest.get("created_time", ""))
+        if not _is_within_24h(msg_ts):
             continue
         text = (newest.get("message") or "").strip()
         if not text:
@@ -351,9 +353,9 @@ def handle_instagram_dms(
                 if "(#10)" in err_low or "outside of allowed window" in err_low:
                     replied.add(msg_id)
                     state["ig_messages"].append(msg_id)
-                    print("[INFO] Skipped old IG DM outside Meta's 24h reply window.")
+                    print(f"[INFO] Skipped IG DM rejected by Meta (ts={msg_ts}): {str(err)[:160]}")
                     continue
-                print(f"[WARN] IG DM reply failed ({sr.status_code}): {err}")
+                print(f"[WARN] IG DM reply failed ({sr.status_code}, ts={msg_ts}): {err}")
                 if "permission" in err_low:
                     return count
         except Exception as exc:
