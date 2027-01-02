@@ -42,9 +42,42 @@ _DATA_URI_CACHE: dict[str, str] = {}
 _FONTS_LINK = (
     '<link rel="preconnect" href="https://fonts.googleapis.com" />'
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />'
-    '<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@600;700;800;900'
-    '&family=Poppins:ital,wght@0,700;0,800;0,900;1,800;1,900&display=swap" rel="stylesheet" />'
+    '<link href="https://fonts.googleapis.com/css2?family=Baloo+Chettan+2:wght@700;800'
+    '&family=Anek+Malayalam:wdth,wght@100..125,700..800'
+    '&family=Noto+Sans+Malayalam:wght@700;800;900'
+    '&family=Poppins:ital,wght@0,800;0,900;1,800;1,900&display=swap" rel="stylesheet" />'
 )
+
+_SEM_ENGLISH_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"ഒന്നാം\s*(?:സെമസ്റ്റർ|സെം)", "1ST SEMESTER"),
+    (r"രണ്ടാം\s*(?:സെമസ്റ്റർ|സെം)", "2ND SEMESTER"),
+    (r"മൂന്നാം\s*(?:സെമസ്റ്റർ|സെം)", "3RD SEMESTER"),
+    (r"നാലാം\s*(?:സെമസ്റ്റർ|സെം)", "4TH SEMESTER"),
+    (r"അഞ്ചാം\s*(?:സെമസ്റ്റർ|സെം)", "5TH SEMESTER"),
+    (r"ആറാം\s*(?:സെമസ്റ്റർ|സെം)", "6TH SEMESTER"),
+    (r"ഏഴാം\s*(?:സെമസ്റ്റർ|സെം)", "7TH SEMESTER"),
+    (r"എട്ടാം\s*(?:സെമസ്റ്റർ|സെം)", "8TH SEMESTER"),
+    (r"ഫസ്റ്റ്\s*(?:സെമസ്റ്റർ|സെം)", "1ST SEMESTER"),
+    (r"സെക്കൻഡ്\s*(?:സെമസ്റ്റർ|സെം)", "2ND SEMESTER"),
+    (r"തേർഡ്\s*(?:സെമസ്റ്റർ|സെം)", "3RD SEMESTER"),
+    (r"ഫോർത്ത്\s*(?:സെമസ്റ്റർ|സെം)", "4TH SEMESTER"),
+    (r"ഫിഫ്ത്ത്\s*(?:സെമസ്റ്റർ|സെം)", "5TH SEMESTER"),
+    (r"സിക്സ്ത്ത്\s*(?:സെമസ്റ്റർ|സെം)", "6TH SEMESTER"),
+    (r"\b(\d)(?:st|nd|rd|th)\s+sem(?:ester)?\b", r"\1 SEMESTER"),
+)
+
+
+def _format_thumb_terms(text: str) -> str:
+    """Convert Malayalam semester ordinals to crisp, punchy English for thumbnails."""
+    out = text or ""
+    out = re.sub(r"\b1\s+SEMESTER\b", "1ST SEMESTER", out, flags=re.IGNORECASE)
+    for pat, repl in _SEM_ENGLISH_PATTERNS:
+        out = re.sub(pat, repl, out, flags=re.IGNORECASE)
+    out = re.sub(r"\b1\s+SEMESTER\b", "1ST SEMESTER", out)
+    out = re.sub(r"\b2\s+SEMESTER\b", "2ND SEMESTER", out)
+    out = re.sub(r"\b3\s+SEMESTER\b", "3RD SEMESTER", out)
+    out = re.sub(r"\b([4-8])\s+SEMESTER\b", r"\1TH SEMESTER", out)
+    return out
 
 _ML_MONTH_MAP = {
     "ജനുവരി": "JAN", "ഫെബ്രുവരി": "FEB", "മാർച്ച്": "MAR", "ഏപ്രിൽ": "APR",
@@ -238,6 +271,8 @@ def _extract_hero_parts(raw_lines: list[str], sub_label: str, date_badge: str) -
     else:
         footer = "കൂടുതൽ വിവരങ്ങൾ ഉടൻ അറിയാൻ ഫോളോ ചെയ്യൂ"
 
+    line1 = _format_thumb_terms(line1)
+    hero_word = _format_thumb_terms(hero_word)
     cal_month, cal_day = _extract_calendar_badge(full, date_badge)
     return {
         "line1": line1,
@@ -274,8 +309,8 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
     kicker = html.escape(parts["kicker"])
     cal_m = html.escape(parts["cal_month"])
     cal_d = html.escape(parts["cal_day"])
-    l1_size = 56 if len(parts["line1"]) <= 18 else 46 if len(parts["line1"]) <= 24 else 40
-    hero_size = 112 if len(parts["hero"]) <= 9 else 92 if len(parts["hero"]) <= 14 else 74
+    l1_size = 64 if len(parts["line1"]) <= 14 else 56 if len(parts["line1"]) <= 20 else 48 if len(parts["line1"]) <= 26 else 42
+    hero_size = 128 if len(parts["hero"]) <= 9 else 104 if len(parts["hero"]) <= 14 else 82
 
     # 1) glow_mobile_student — cinematic dark navy + smiling girl checking phone + 3D gold hero word
     if style == "glow_mobile_student":
@@ -289,19 +324,19 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
   .brand {{ position:absolute; left:34px; top:24px; z-index:5; }}
   .kicker {{ position:absolute; left:38px; top:128px; z-index:5; background:linear-gradient(90deg,#B91C1C,#E11D48); color:#FFF; font-family:'Poppins',sans-serif; font-weight:900; font-size:21px; letter-spacing:1px; padding:5px 18px; border-radius:6px; transform:skewX(-10deg) rotate(-1.5deg); box-shadow:0 6px 18px rgba(0,0,0,0.45); }}
   .stack {{ position:absolute; left:34px; top:176px; width:775px; z-index:5; }}
-  .line1 {{ display:inline-block; background:linear-gradient(95deg,#990000 0%,#DC141C 60%,#990000 100%); color:#FFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size}px; line-height:1.18; padding:12px 34px 16px; border-radius:14px; transform:rotate(-1.8deg) skewX(-6deg); box-shadow:0 12px 28px rgba(0,0,0,0.55); border:2px solid rgba(255,255,255,0.18); text-shadow:0 4px 12px rgba(0,0,0,0.5); }}
+  .line1 {{ display:inline-block; background:linear-gradient(95deg,#990000 0%,#DC141C 60%,#990000 100%); color:#FFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size}px; line-height:1.18; padding:12px 34px 16px; border-radius:14px; transform:rotate(-1.8deg) skewX(-6deg); box-shadow:0 12px 28px rgba(0,0,0,0.55); border:2px solid rgba(255,255,255,0.18); text-shadow:0 4px 12px rgba(0,0,0,0.5); }}
   .hero-wrap {{ position:relative; display:flex; align-items:center; gap:10px; margin-top:4px; margin-left:6px; }}
-  .hero {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size}px; line-height:1.12;
+  .hero {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size}px; line-height:1.12;
     background:linear-gradient(180deg,#FFF8A6 0%,#FFD600 45%,#FF9900 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent;
     filter:drop-shadow(0 6px 0 #5C1900) drop-shadow(0 12px 22px rgba(0,0,0,0.75)); transform:rotate(-1.5deg); padding-right:10px; }}
   .sub-strip {{ margin-top:14px; display:flex; align-items:center; gap:16px; background:linear-gradient(95deg,#FFE600 0%,#FFD000 92%,#FFB700 100%); padding:14px 26px 14px 18px; border-radius:14px; max-width:740px; transform:rotate(-1deg); box-shadow:0 14px 30px rgba(0,0,0,0.55); }}
   .cal {{ width:86px; min-width:86px; background:#FFF; border-radius:12px; overflow:hidden; box-shadow:0 6px 14px rgba(0,0,0,0.3); text-align:center; border:3px solid #1E293B; }}
   .cal-h {{ background:#DC1E24; color:#FFF; font-family:'Poppins',sans-serif; font-weight:800; font-size:16px; padding:3px 0; }}
   .cal-b {{ color:#0F172A; font-family:'Poppins',sans-serif; font-weight:900; font-size:28px; padding:6px 0; line-height:1.05; }}
-  .hl-txt {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:38px; line-height:1.2; color:#7A0000; }}
+  .hl-txt {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:38px; line-height:1.2; color:#7A0000; }}
   .foot {{ position:absolute; left:34px; bottom:28px; z-index:5; display:flex; align-items:center; gap:14px; background:linear-gradient(90deg,rgba(12,12,18,0.94),rgba(50,6,12,0.94)); border:3.5px solid #DC1E24; border-radius:999px; padding:8px 30px 8px 10px; box-shadow:0 10px 26px rgba(0,0,0,0.6),0 0 22px rgba(220,30,36,0.45); max-width:760px; }}
   .bell {{ width:50px; height:50px; min-width:50px; border-radius:50%; background:linear-gradient(135deg,#EF4444,#B91C1C); display:flex; align-items:center; justify-content:center; box-shadow:0 4px 12px rgba(220,30,36,0.6); }}
-  .foot-t {{ color:#FFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:800; font-size:29px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .foot-t {{ color:#FFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:800; font-size:29px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 </style></head><body><div class="canvas">
   <div class="glow"></div>
   <div class="brand">{_header_brand_html(dark_bg=True)}</div>
@@ -329,16 +364,16 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
   .mega {{ position:absolute; left:446px; top:28px; z-index:6; transform:rotate(-8deg); }}
   .ribbon {{ position:absolute; left:520px; top:42px; z-index:5; background:linear-gradient(90deg,#B91C1C,#E11D48); border:3px solid #FFE600; color:#FFE600; font-family:'Poppins',sans-serif; font-weight:900; font-style:italic; font-size:32px; padding:4px 26px; transform:skewX(-12deg) rotate(-2deg); box-shadow:0 10px 24px rgba(0,0,0,0.5); letter-spacing:1px; }}
   .hero-block {{ position:absolute; left:355px; top:122px; width:885px; z-index:4; background:linear-gradient(125deg,rgba(155,10,16,0.96) 0%,rgba(90,4,10,0.95) 100%); border:3px solid rgba(255,230,0,0.65); border-radius:22px; padding:20px 30px 28px; transform:skewX(-5deg) rotate(-1deg); box-shadow:0 20px 46px rgba(0,0,0,0.65); text-align:center; }}
-  .line1 {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 4}px; line-height:1.18; color:#FFFFFF; text-shadow:0 5px 12px rgba(0,0,0,0.55); transform:skewX(5deg); }}
+  .line1 {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 4}px; line-height:1.18; color:#FFFFFF; text-shadow:0 5px 12px rgba(0,0,0,0.55); transform:skewX(5deg); }}
   .hero-pill {{ display:inline-block; margin-top:10px; background:linear-gradient(90deg,#FFF000,#FFD000); border-radius:16px; padding:6px 46px 10px; transform:skewX(5deg) rotate(-1deg); box-shadow:0 10px 24px rgba(0,0,0,0.45); }}
-  .hero {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 8}px; line-height:1.12; color:#111827; }}
+  .hero {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 8}px; line-height:1.12; color:#111827; }}
   .sub-row {{ position:absolute; left:372px; top:438px; width:855px; z-index:5; display:flex; align-items:center; gap:18px; background:linear-gradient(90deg,#FFF000,#FFD600); border:4px solid #FFFFFF; border-radius:16px; padding:12px 24px; box-shadow:0 14px 32px rgba(0,0,0,0.55); }}
   .cal {{ width:88px; min-width:88px; background:#FFF; border-radius:12px; overflow:hidden; text-align:center; border:3px solid #1E293B; }}
   .cal-h {{ background:#DC1E24; color:#FFF; font-family:'Poppins',sans-serif; font-weight:800; font-size:16px; padding:3px 0; }}
   .cal-b {{ color:#0F172A; font-family:'Poppins',sans-serif; font-weight:900; font-size:28px; padding:6px 0; }}
-  .hl-txt {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:40px; line-height:1.18; color:#7F1D1D; }}
+  .hl-txt {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:40px; line-height:1.18; color:#7F1D1D; }}
   .foot {{ position:absolute; left:355px; right:36px; bottom:26px; z-index:5; display:flex; align-items:center; justify-content:center; gap:14px; background:rgba(6,22,52,0.95); border:3.5px solid #FFE600; border-radius:999px; padding:10px 28px; box-shadow:0 10px 28px rgba(0,0,0,0.6); }}
-  .foot-t {{ color:#FFFFFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:800; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .foot-t {{ color:#FFFFFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:800; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 </style></head><body><div class="canvas">
   <div class="brand">{_header_brand_html(dark_bg=True)}</div>
   <div class="mega">{_MEGAPHONE_SVG}</div>
@@ -370,17 +405,17 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
   .kicker-wrap {{ display:flex; align-items:center; gap:8px; }}
   .kicker {{ background:linear-gradient(90deg,#B91C1C,#DC1E24); color:#FFF; font-family:'Poppins',sans-serif; font-weight:900; font-style:italic; font-size:28px; line-height:1.05; padding:10px 24px; border-radius:8px; transform:rotate(-2deg) skewX(-8deg); border:2px solid #FFE600; box-shadow:0 6px 18px rgba(0,0,0,0.4); text-align:center; }}
   .paper-card {{ position:absolute; left:86px; right:86px; top:146px; height:294px; z-index:5; background:linear-gradient(180deg,#F7F3E6 0%,#EDE6D3 100%); border-radius:20px; border:5px solid #FFFFFF; box-shadow:0 18px 42px rgba(0,0,0,0.48); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:14px 36px; transform:rotate(-0.8deg); }}
-  .line1 {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 10}px; line-height:1.18; color:#09152B; text-align:center; }}
+  .line1 {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 10}px; line-height:1.18; color:#09152B; text-align:center; }}
   .hero-brush {{ margin-top:8px; background:linear-gradient(95deg,#990000 0%,#D9141C 52%,#8A0000 100%); padding:6px 66px 12px; border-radius:16px 42px 16px 42px; transform:rotate(-1deg); box-shadow:0 10px 24px rgba(138,0,0,0.45); }}
-  .hero {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 8}px; line-height:1.12; color:#FFFFFF; text-shadow:0 4px 10px rgba(0,0,0,0.4); }}
+  .hero {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 8}px; line-height:1.12; color:#FFFFFF; text-shadow:0 4px 10px rgba(0,0,0,0.4); }}
   .ul-yellow {{ width:320px; height:7px; background:#FFE600; border-radius:99px; margin-top:-6px; transform:rotate(-1deg); }}
   .sub-band {{ position:absolute; left:46px; right:46px; top:458px; height:142px; z-index:5; display:flex; align-items:center; gap:24px; background:linear-gradient(90deg,#FFF000 0%,#FFD600 100%); border:5px solid #FFFFFF; border-radius:20px; padding:14px 28px; box-shadow:0 16px 36px rgba(0,0,0,0.45); }}
   .cal {{ width:126px; min-width:126px; background:#FFF; border-radius:14px; overflow:hidden; text-align:center; border:4px solid #0F172A; transform:rotate(-4deg); box-shadow:0 8px 18px rgba(0,0,0,0.3); }}
   .cal-h {{ background:#DC1E24; color:#FFF; font-family:'Poppins',sans-serif; font-weight:900; font-size:20px; padding:4px 0; }}
   .cal-b {{ color:#0F172A; font-family:'Poppins',sans-serif; font-weight:900; font-size:38px; padding:8px 0; line-height:1.0; }}
-  .hl-txt {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:44px; line-height:1.18; color:#8A0000; }}
+  .hl-txt {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:44px; line-height:1.18; color:#8A0000; }}
   .foot {{ position:absolute; left:120px; right:120px; bottom:20px; z-index:6; display:flex; align-items:center; justify-content:center; gap:14px; background:linear-gradient(90deg,#06214D,#0C3B87,#06214D); border:4px solid #FFE600; border-radius:999px; padding:10px 30px; box-shadow:0 10px 26px rgba(0,0,0,0.55); }}
-  .foot-t {{ color:#FFFFFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:800; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .foot-t {{ color:#FFFFFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:800; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 </style></head><body><div class="canvas">
   <div class="tint"></div>
   <div class="top-bar">
@@ -411,19 +446,19 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
   .grad {{ position:absolute; inset:0; background:linear-gradient(100deg,rgba(240,248,255,0.98) 0%,rgba(219,239,255,0.96) 44%,rgba(191,226,255,0.40) 74%,rgba(59,130,246,0.22) 100%); }}
   .brand {{ position:absolute; left:32px; top:24px; z-index:5; }}
   .hero-left {{ position:absolute; left:30px; top:146px; width:820px; z-index:5; }}
-  .navy-box {{ display:inline-block; background:linear-gradient(95deg,#06214D 0%,#0E3A85 100%); color:#FFFFFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 6}px; line-height:1.18; padding:16px 34px 20px; border-radius:20px; border:4px solid #FFFFFF; box-shadow:0 14px 30px rgba(6,33,77,0.35); }}
+  .navy-box {{ display:inline-block; background:linear-gradient(95deg,#06214D 0%,#0E3A85 100%); color:#FFFFFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 6}px; line-height:1.18; padding:16px 34px 20px; border-radius:20px; border:4px solid #FFFFFF; box-shadow:0 14px 30px rgba(6,33,77,0.35); }}
   .yellow-row {{ display:flex; align-items:center; gap:12px; margin-top:-8px; margin-left:6px; }}
   .yellow-box {{ background:linear-gradient(95deg,#FFF000,#FFD000); border:4px solid #FFFFFF; border-radius:16px; padding:6px 46px 12px; transform:rotate(-2.2deg) skewX(-6deg); box-shadow:0 14px 28px rgba(0,0,0,0.26); }}
-  .hero {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 6}px; line-height:1.1; color:#9B0000; }}
+  .hero {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 6}px; line-height:1.1; color:#9B0000; }}
   .cal-card {{ position:absolute; right:36px; top:198px; width:292px; z-index:6; background:#FFFFFF; border-radius:22px; border:5px solid #FFFFFF; overflow:hidden; box-shadow:0 20px 44px rgba(6,33,77,0.35); transform:rotate(3deg); text-align:center; }}
   .cal-h {{ background:linear-gradient(90deg,#B91C1C,#E11D48); color:#FFFFFF; font-family:'Poppins',sans-serif; font-weight:900; font-size:34px; padding:12px 0; letter-spacing:1.2px; }}
   .cal-b {{ padding:22px 10px 26px; color:#06214D; font-family:'Poppins',sans-serif; font-weight:900; font-size:78px; line-height:1.0; }}
   .cal-f {{ background:#FEF08A; color:#991B1B; font-family:'Poppins',sans-serif; font-weight:800; font-size:20px; padding:8px 10px; }}
   .red-pill {{ position:absolute; left:30px; top:486px; max-width:910px; z-index:6; background:linear-gradient(90deg,#8B0000,#D9141C,#8B0000); border:4px solid #FFFFFF; border-radius:999px; padding:14px 36px; box-shadow:0 14px 28px rgba(139,0,0,0.38); }}
-  .red-pill-t {{ color:#FFFFFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:40px; line-height:1.18; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .red-pill-t {{ color:#FFFFFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:40px; line-height:1.18; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
   .white-pill {{ position:absolute; left:30px; bottom:24px; max-width:980px; z-index:6; display:flex; align-items:center; gap:14px; background:#FFFFFF; border:4px solid #0284C7; border-radius:999px; padding:10px 30px 10px 14px; box-shadow:0 12px 26px rgba(6,33,77,0.22); }}
   .chk {{ width:44px; height:44px; min-width:44px; border-radius:50%; background:#16A34A; color:#FFF; font-weight:900; font-size:28px; display:flex; align-items:center; justify-content:center; }}
-  .foot-t {{ color:#06214D; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .foot-t {{ color:#06214D; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:30px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 </style></head><body><div class="canvas">
   <div class="grad"></div>
   <div class="brand">{_header_brand_html(dark_bg=False)}</div>
@@ -452,16 +487,16 @@ def _build_hero_html(style: str, parts: dict[str, str], top_label: str) -> str:
   .yt-pill {{ position:absolute; right:28px; top:24px; z-index:5; display:flex; align-items:center; gap:10px; background:rgba(15,23,42,0.88); color:#FFFFFF; padding:8px 18px; border-radius:14px; font-family:'Poppins',sans-serif; font-weight:800; font-size:16px; line-height:1.1; box-shadow:0 8px 20px rgba(0,0,0,0.3); }}
   .yt-dot {{ width:38px; height:26px; background:#FF0000; border-radius:7px; display:flex; align-items:center; justify-content:center; font-size:13px; }}
   .hero-area {{ position:absolute; left:30px; top:126px; width:830px; z-index:5; }}
-  .green-brush {{ display:inline-block; background:linear-gradient(95deg,#0B5D27 0%,#15803D 100%); color:#FFFFFF; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 4}px; line-height:1.18; padding:12px 38px 16px; border-radius:18px 34px 18px 34px; transform:rotate(-1.8deg); box-shadow:0 12px 28px rgba(11,93,39,0.38); border:3px solid #FFFFFF; }}
+  .green-brush {{ display:inline-block; background:linear-gradient(95deg,#0B5D27 0%,#15803D 100%); color:#FFFFFF; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{l1_size + 4}px; line-height:1.18; padding:12px 38px 16px; border-radius:18px 34px 18px 34px; transform:rotate(-1.8deg); box-shadow:0 12px 28px rgba(11,93,39,0.38); border:3px solid #FFFFFF; }}
   .orange-row {{ display:flex; align-items:center; gap:10px; margin-top:-6px; margin-left:4px; }}
   .orange-brush {{ background:linear-gradient(95deg,#EA580C 0%,#F97316 100%); border-radius:20px 38px 20px 38px; padding:4px 48px 12px; transform:rotate(-1.8deg); box-shadow:0 14px 30px rgba(234,88,12,0.42); border:3px solid #FFFFFF; }}
-  .hero {{ font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 6}px; line-height:1.12; color:#FFF000; paint-order:stroke fill; -webkit-text-stroke:10px #5C1900; text-shadow:0 6px 0 #7C2D12,0 10px 18px rgba(0,0,0,0.42); }}
+  .hero {{ font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:{hero_size - 6}px; line-height:1.12; color:#FFF000; paint-order:stroke fill; -webkit-text-stroke:10px #5C1900; text-shadow:0 6px 0 #7C2D12,0 10px 18px rgba(0,0,0,0.42); }}
   .cal-card {{ position:absolute; right:30px; top:138px; width:316px; z-index:6; background:#FFFFFF; border-radius:24px; border:5px solid #FFFFFF; overflow:hidden; box-shadow:0 22px 44px rgba(0,0,0,0.28); transform:rotate(-2deg); text-align:center; }}
   .cal-h {{ background:linear-gradient(90deg,#DC2626,#B91C1C); color:#FFFFFF; font-family:'Poppins',sans-serif; font-weight:900; font-size:32px; padding:12px 0; }}
   .cal-b {{ padding:18px 12px 12px; color:#0F172A; font-family:'Poppins',sans-serif; font-weight:900; font-size:74px; line-height:1.0; }}
-  .cal-sub {{ margin:0 14px 16px; background:#FEF08A; color:#7F1D1D; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:24px; line-height:1.22; padding:10px 12px; border-radius:12px; }}
+  .cal-sub {{ margin:0 14px 16px; background:#FEF08A; color:#7F1D1D; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:24px; line-height:1.22; padding:10px 12px; border-radius:12px; }}
   .foot {{ position:absolute; right:30px; bottom:26px; width:640px; z-index:6; display:flex; align-items:center; gap:14px; background:#FFFBEB; border:4px solid #15803D; border-radius:999px; padding:10px 26px 10px 16px; box-shadow:0 14px 30px rgba(0,0,0,0.32); }}
-  .foot-t {{ color:#0F172A; font-family:'Noto Sans Malayalam',sans-serif; font-weight:900; font-size:29px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .foot-t {{ color:#0F172A; font-family:'Poppins','Baloo Chettan 2','Noto Sans Malayalam',sans-serif; font-weight:900; font-size:29px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 </style></head><body><div class="canvas">
   <div class="green-stripe"></div>
   <div class="brand">{_header_brand_html(dark_bg=False)}</div>
