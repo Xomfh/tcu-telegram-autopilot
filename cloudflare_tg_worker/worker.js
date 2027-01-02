@@ -29,7 +29,7 @@ let geminiModelCache = { ts: 0, models: [] };
 let ytCache = { ts: 0, items: [] };
 
 const QUESTION_RE =
-  /(\?|eppol|eppo|eann|ethu|enth|engane|undo|unda|venam|kittumo|result|timetable|hall\s*ticket|revaluation|exam|admission|allotment|syllabus|notes?|pdf|capsule|pyq|സിലബസ്|റിസൾട്ട്|പരീക്ഷ|നോട്ട്|ക്യാപ്സൂൾ|എപ്പോൾ|എങ്ങനെ|ഉണ്ടോ|കിട്ടുമോ)/i;
+  /(\?|eppol|eppo|eppozhanu|eann|ethu|enth|engane|evide|undo|unda|venam|kittumo|vanno|varumo|ariyamo|result|timetable|time\s*table|hall\s*ticket|revaluation|reval|scrutin|photocopy|recheck|suppl|improvement|registration|\bfee[s]?\b|last\s*date|exam|admission|allotment|syllabus|notes?|pdf|capsule|pyq|update[s]?|news|info|details?|date|link|group|whatsapp|help|pls|please|b\.?\s*com|bba|bca|b\.?\s*sc|\bba\b|mba|mca|m\.?\s*com|m\.?\s*sc|\bma\b|llb|b\.?\s*ed|fyugp|cdoe|sde|\bsem(?:ester)?\b|\bs[1-6]\b|\b(?:1st|2nd|3rd|4th|5th|6th)\b|\b20\d{2}\b|സിലബസ്|റിസൾട്ട്|പരീക്ഷ|നോട്ട്|നോട്സ്|ക്യാപ്സൂൾ|എപ്പോൾ|എങ്ങനെ|ഉണ്ടോ|കിട്ടുമോ|വന്നോ|വരുമോ|അറിയാമോ|അപ്ഡേറ്റ്|വിവരം|തീയതി|ഫീസ്|സപ്ലി|ഇംപ്രൂവ്|റിവാലുവേഷൻ|ഹാൾടിക്കറ്റ്|ടൈംടേബിൾ|ലിങ്ക്|ഗ്രൂപ്പ്|ബികോം|ബിബിഎ|ബിസിഎ|ബിഎസ്സി|എംബിഎ|എംകോം|എംഎസ്സി|സെം|സെമസ്റ്റർ|ഡിസ്റ്റൻസ്|റെഗുലർ)/i;
 
 const MATERIALS_RE =
   /(capsule|ക്യാപ്സൂൾ|notes?|നോട്ട്|നോട്സ്|pyq|\bqp\b|question\s*paper|ചോദ്യപേപ്പർ|syllabus|സിലബസ്|pdf|പിഡിഎഫ്|study\s*material|മെറ്റീരിയൽ|module|മോഡ്യൂൾ|handwritten|guide)/i;
@@ -440,7 +440,7 @@ async function handleUpdate(env, update) {
   }
 
   const msg = update.message;
-  if (!msg || msg?.from?.is_bot) return;
+  if (!msg || msg?.from?.is_bot || msg.is_automatic_forward) return;
   const chatId = msg?.chat?.id;
   const chatType = msg?.chat?.type || "private";
   const msgId = msg.message_id;
@@ -492,7 +492,8 @@ async function handleUpdate(env, update) {
     }
   }
 
-  if (!rawText) return;
+  const queryText = rawText || rawCaption;
+  if (!queryText) return;
 
   // Slash commands (works in both DMs & groups; strips @botusername)
   const cmdMatch = rawText.match(/^\/([a-zA-Z]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/);
@@ -603,18 +604,18 @@ async function handleUpdate(env, update) {
   }
 
   // Group filter: only answer questions/study-material requests
-  if (chatType !== "private" && !QUESTION_RE.test(rawText) && !MATERIALS_RE.test(rawText)) {
+  if (chatType !== "private" && !QUESTION_RE.test(queryText) && !MATERIALS_RE.test(queryText)) {
     return;
   }
 
   // Fast material / capsule / notes menu
-  if (MATERIALS_RE.test(rawText)) {
+  if (MATERIALS_RE.test(queryText)) {
     await sendNotesMenu(token, chatId, msgId);
     return;
   }
 
   // Fetch matching/latest TCU YouTube video link to attach cleanly
-  const yt = await getYoutubeVideoLink(rawText);
+  const yt = await getYoutubeVideoLink(queryText);
 
   // Full natural Gemini reply — handles both clear questions AND unclear/gibberish messages gracefully!
   const systemPrompt =
@@ -622,7 +623,7 @@ async function handleUpdate(env, update) {
     "Rules:\n" +
     "1. Reply in clear, natural, complete Malayalam (keep common English academic terms where natural).\n" +
     "2. Adapt your length naturally to the question — a short helpful paragraph for a simple question, or a fuller well-structured paragraph/bullets when more detail is needed. NEVER cut off or reply with just 2–3 random words.\n" +
-    "3. IMPORTANT — Unclear / incomplete / gibberish / vague messages (for example: just '2020 update', random letters, half-finished sentences, or unclear context): DO NOT guess or give a weird unrelated answer! Instead, politely say that you didn't fully understand what they meant, and ask them to clarify clearly (for example: ഏത് കോഴ്സ്/സെമസ്റ്റർ/വർഷം, റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സിലബസ് / സ്റ്റഡി മെറ്റീരിയൽ എന്നിവയിൽ ഏതാണ് വേണ്ടത്?), with 1–2 short example messages so they can reply easily.\n" +
+    "3. IMPORTANT — Unclear / incomplete / gibberish / vague messages (for example: just '2020 update', 'BCom', random letters, half-finished sentences, or unclear context): DO NOT guess or give a weird unrelated answer! Instead, politely say that you didn't fully understand what they meant, and ask them to clarify clearly (for example: ഏത് കോഴ്സ്/സെമസ്റ്റർ/അഡ്മിഷൻ വർഷം, റെഗുലർ/ഡിസ്റ്റൻസ് (CDOE), റിസൾട്ട് / ടൈംടേബിൾ / നോട്ടിഫിക്കേഷൻ / സിലബസ് / സ്റ്റഡി മെറ്റീരിയൽ എന്നിവയിൽ ഏതാണ് വേണ്ടത്?), with 1–2 short example messages so they can reply easily.\n" +
     "4. Never invent exact exam dates, results, fees, or deadlines — guide students to check official portals when needed:\n" +
     `   • Results: ${RESULTS_URL}\n` +
     `   • Notifications & Timetables: ${PB_NOTIF_URL}\n` +
@@ -631,7 +632,7 @@ async function handleUpdate(env, update) {
 
   const aiReply = await callGemini(
     env.GEMINI_API_KEY,
-    `Student message: ${rawText.slice(0, 800)}`,
+    `Student message: ${queryText.slice(0, 800)}`,
     { systemPrompt, maxTokens: 1200, temperature: 0.35 }
   );
 
@@ -669,7 +670,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: "tcu-telegram-instant-webhook",
-          version: "2.0",
+          version: "2.1",
           has_bot_token: Boolean(env.TELEGRAM_BOT_TOKEN),
           has_gemini_key: Boolean(env.GEMINI_API_KEY),
           has_webhook_secret: Boolean(env.WEBHOOK_SECRET),
