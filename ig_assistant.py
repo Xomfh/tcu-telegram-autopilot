@@ -44,8 +44,8 @@ _NOTES_TRIGGER_RE = re.compile(
 )
 
 _LINK_TRIGGER_RE = re.compile(
-    r"(?:\b(?:links?|groups?|whatsapp|wa|join|telegram|tg|dm\s*me|send\s*link|link\s*pls)\b|"
-    r"ലിങ്ക്|ഗ്രൂപ്പ്|വാട്സാപ്പ്|ജോയിൻ|ടെലഗ്രാം)",
+    r"(?:\b(?:links?|groups?|whatsapp|wa|join|telegram|tg|dm|send\s*link|link\s*pls)\b|"
+    r"ലിങ്ക്|ഗ്രൂപ്പ്|വാട്സാപ്പ്|ജോയിൻ|ടെലഗ്രാം|ഡിഎം)",
     re.IGNORECASE,
 )
 
