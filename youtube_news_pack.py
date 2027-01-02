@@ -665,20 +665,51 @@ def _maybe_render_and_upload_youtube(
         print("[INFO] YouTube API secrets not set — skipping automatic YouTube upload.")
         return None
 
-    first_short = re.sub(r"\s+", " ", items[0]["title"])[:42].strip()
+    def _clean_md(raw_s: str) -> str:
+        s = (raw_s or "").replace("*", "").replace("_", " ")
+        s = re.sub(r"[ \t]+", " ", s)
+        s = re.sub(r"\n{3,}", "\n\n", s)
+        return s.strip()
+
+    first_raw = _clean_md(items[0]["title"]).splitlines()[0].strip()
+    if len(first_raw) > 70:
+        first_short = first_raw[:70].rsplit(" ", 1)[0].strip(" ,:-….")
+    else:
+        first_short = first_raw
+
     if is_daily:
         title = f"Calicut University News ({slot_tag}{label_date}) | പ്രധാന വാർത്തകൾ & അപ്ഡേറ്റ്സ്"
     else:
         title = (
-            f"Calicut University Update: {first_short}"
-            if len(items) == 1
+            f"{first_short} | Calicut University"
+            if len(items) == 1 and first_short
             else f"Calicut University Latest {len(items)} Updates ({label_date}) | TCU"
         )
+        if len(title) > 98:
+            title = title[:98].rsplit(" ", 1)[0].strip(" ,:-|")
 
-    bullets = "\n".join(f"• {it['title']} ({it['source']})" for it in items[:15])
+    combined_low = " ".join(it["title"] for it in items[:5]).lower()
+    hash_list = ["#CalicutUniversity", "#CalicutUniversityNews", "#CalicutUniversityUpdates"]
+    if any(k in combined_low for k in ("result", "റിസൾട്ട്", "ഫലം")):
+        hash_list.append("#CUResults")
+    if any(k in combined_low for k in ("timetable", "time table", "ടൈംടേബിൾ", "exam", "പരീക്ഷ")):
+        hash_list.append("#CUExams")
+    if any(k in combined_low for k in ("fyugp", "4-വർഷ", "4 year")):
+        hash_list.append("#FYUGP")
+    if any(k in combined_low for k in ("cdoe", "sde", "distance")):
+        hash_list.append("#CDOE")
+    hash_list.extend(["#PareekshaBhavan", "#TrollCalicutUniversity", "#KeralaStudents"])
+    hashtags = " ".join(dict.fromkeys(hash_list))
+
+    if len(items) == 1:
+        body_block = _clean_md(items[0]["title"])
+    else:
+        body_block = "\n".join(f"• {_clean_md(it['title'])} ({it['source']})" for it in items[:15])
+
     description = (
-        f"{label_date} ({slot_label or 'Latest'} IST)-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന വാർത്തകളും ഔദ്യോഗിക അപ്ഡേറ്റുകളും!\n\n"
-        f"{bullets}\n\n"
+        f"{label_date} ({slot_label or 'Latest'} IST)-ലെ കാലിക്കറ്റ് യൂണിവേഴ്സിറ്റി പ്രധാന അപ്ഡേറ്റ്!\n\n"
+        f"{body_block}\n\n"
+        "📍 Location: University of Calicut, Thenhipalam, Kerala\n\n"
         "🔗 Official Portals:\n"
         "• Results: https://results.uoc.ac.in/\n"
         "• Notifications: https://pareekshabhavan.uoc.ac.in/?page=notifications\n"
@@ -688,7 +719,7 @@ def _maybe_render_and_upload_youtube(
         "📱 Telegram Channels:\n"
         "• UG: https://t.me/Troll_Calicut_University\n"
         "• PG / Entrance: https://t.me/UG_PG_Entrance_Assistance_TCU\n\n"
-        "#CalicutUniversity #CalicutUniversityNews #FYUGP #CUResults #TrollCalicutUniversity"
+        f"{hashtags}"
     )
     tags = [
         "Calicut University", "Calicut University Daily News", "Calicut University News Today",
@@ -706,7 +737,7 @@ def _maybe_render_and_upload_youtube(
         )
         print(
             f"[INFO] Uploaded YouTube 16:9 video! ID={res['video_id']} "
-            f"privacy={res['privacy']} thumb={res['thumbnail_uploaded']}"
+            f"privacy={res['privacy']} thumb={res['thumbnail_uploaded']} loc={res.get('location_set', 'false')}"
         )
         return res
     except Exception as exc:

@@ -94,10 +94,6 @@ def _start_resumable_upload(
     if include_location:
         metadata["recordingDetails"] = {
             "locationDescription": "University of Calicut, Thenhipalam, Kerala",
-            "location": {
-                "latitude": 11.1340,
-                "longitude": 75.8952,
-            },
         }
         parts = "snippet,status,recordingDetails"
 
@@ -113,6 +109,36 @@ def _start_resumable_upload(
         json=metadata,
         timeout=30,
     )
+
+
+def _ensure_video_location(
+    access_token: str,
+    video_id: str,
+    location_desc: str = "University of Calicut, Thenhipalam, Kerala",
+) -> bool:
+    """Explicitly apply & verify recordingDetails.locationDescription via videos.update."""
+    try:
+        resp = requests.put(
+            "https://www.googleapis.com/youtube/v3/videos",
+            params={"part": "recordingDetails"},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+            },
+            json={
+                "id": video_id,
+                "recordingDetails": {"locationDescription": location_desc},
+            },
+            timeout=20,
+        )
+        if resp.status_code in (200, 201):
+            saved = (resp.json().get("recordingDetails") or {}).get("locationDescription", "")
+            print(f"[INFO] YouTube location saved via API: {saved!r}")
+            return bool(saved)
+        print(f"[WARN] YouTube location update returned HTTP {resp.status_code}: {resp.text[:200]}")
+    except Exception as exc:
+        print(f"[WARN] YouTube location update error: {type(exc).__name__}")
+    return False
 
 
 def upload_video_to_youtube(
@@ -147,10 +173,11 @@ def upload_video_to_youtube(
         access_token, title, description, tags, privacy, file_size,
         include_synthetic_flag=True, include_location=True,
     )
-    # Fallback cleanly if API rejects optional newer fields
+    # Fallback cleanly if API rejects optional newer fields — always log loudly!
     if init_resp.status_code == 400 and ("synthetic" in init_resp.text.lower() or "recording" in init_resp.text.lower() or "location" in init_resp.text.lower()):
         use_syn = "synthetic" not in init_resp.text.lower()
         use_loc = "recording" not in init_resp.text.lower() and "location" not in init_resp.text.lower()
+        print(f"[WARN] YouTube upload init rejected optional fields (syn={use_syn}, loc={use_loc}): {init_resp.text[:220]}")
         init_resp = _start_resumable_upload(
             access_token, title, description, tags, privacy, file_size,
             include_synthetic_flag=use_syn, include_location=use_loc,
@@ -182,6 +209,9 @@ def upload_video_to_youtube(
     if not video_id:
         raise RuntimeError("YouTube upload succeeded without returning a video ID.")
 
+    # Ensure & verify recordingDetails.locationDescription is actually persisted on the video
+    loc_ok = _ensure_video_location(access_token, video_id)
+
     thumb_ok = False
     if thumbnail_path and Path(thumbnail_path).exists():
         try:
@@ -209,4 +239,5 @@ def upload_video_to_youtube(
         "monetization_url": f"https://studio.youtube.com/video/{video_id}/monetization",
         "privacy": privacy,
         "thumbnail_uploaded": "true" if thumb_ok else "false",
+        "location_set": "true" if loc_ok else "false",
     }
