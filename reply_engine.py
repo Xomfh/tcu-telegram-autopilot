@@ -451,7 +451,7 @@ def _get_gemini_models(api_key: str) -> list[str]:
     return _GEMINI_MODELS_CACHE
 
 
-def _try_gemini_reply(text: str) -> Optional[str]:
+def _try_gemini_reply(text: str, platform: str = "") -> Optional[str]:
     """Primary free Gemini AI reply with Google Search grounding + live UoC updates."""
     global _SEARCH_GROUNDING_AVAILABLE
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -466,6 +466,11 @@ def _try_gemini_reply(text: str) -> Optional[str]:
         else ""
     )
 
+    ch_hint = (
+        "Do NOT mention Telegram or any Telegram channel handle. "
+        if platform == "instagram"
+        else f"Telegram: UG ({UG_TG}), PG/Entrance ({PG_TG}). "
+    )
     system_prompt = (
         "You are the friendly Malayalam student support assistant for 'Troll Calicut University (TCU)'. "
         "Use Google Search (if available) and the live University of Calicut updates below to verify the latest facts "
@@ -478,7 +483,7 @@ def _try_gemini_reply(text: str) -> Optional[str]:
         f"Results ({RESULTS_URL}), Notifications ({PB_NOTIF_URL}), Time Tables ({PB_TT_URL}), "
         f"Registration ({REG_URL}), Admission ({ADMISSION_URL}), CDOE ({CDOE_URL}). "
         f"YouTube channel: {YOUTUBE_CHANNEL_URL}. "
-        f"Telegram: UG ({UG_TG}), PG/Entrance ({PG_TG}). "
+        f"{ch_hint}"
         f"If the student asks for study materials, notes, question papers, syllabus, or WhatsApp groups, reply EXACTLY with: "
         f"'{STUDY_GROUP_MSG}'."
         f"{live_block}"
@@ -549,26 +554,57 @@ def looks_like_question(text: str) -> bool:
     return bool(_QUESTION_HINT_RE.search(stripped))
 
 
-def generate_reply(text: str, force: bool = False) -> Optional[str]:
+def _strip_telegram_for_ig(text: str) -> str:
+    """Ensure Instagram replies never include Telegram handles or channel promos."""
+    s = text or ""
+    s = s.replace("ഈ പേജിലും Telegram ചാനലുകളിലും", "ഈ പേജിൽ")
+    s = s.replace("ഇവിടെയും Telegram-ലും", "ഇവിടെ")
+    cleaned_lines: list[str] = []
+    for line in s.splitlines():
+        low = line.lower()
+        if (
+            "telegram" in low
+            or ug_tg_low(line)
+            or pg_tg_low(line)
+        ):
+            continue
+        cleaned_lines.append(line)
+    out = "\n".join(cleaned_lines)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+
+def ug_tg_low(line: str) -> bool:
+    return UG_TG.lower() in (line or "").lower()
+
+
+def pg_tg_low(line: str) -> bool:
+    return PG_TG.lower() in (line or "").lower()
+
+
+def generate_reply(text: str, force: bool = False, platform: str = "") -> Optional[str]:
     """Generate a simple Malayalam reply using Gemini AI (live UoC grounded) first, with FAQ rule fallbacks."""
+    def _finish(val: str) -> str:
+        return _strip_telegram_for_ig(val) if platform == "instagram" else val
+
     cleaned = (text or "").strip()
     if not cleaned:
         return None
 
     # 1) Keep exact mandatory study-material / WhatsApp Linktree reply instant.
     if _RULES[0][0].search(cleaned):
-        return _append_youtube_suggestion(STUDY_GROUP_MSG, cleaned, is_study_or_thanks=True)
+        return _finish(_append_youtube_suggestion(STUDY_GROUP_MSG, cleaned, is_study_or_thanks=True))
 
     words = cleaned.split()
     has_q = "?" in cleaned or bool(_QUESTION_HINT_RE.search(cleaned))
 
     # 2) Pure short thanks (no question) -> instant brief reply without wasting API calls.
     if len(words) <= 4 and not has_q and _RULES[-1][0].search(cleaned):
-        return _append_youtube_suggestion(_RULES[-1][1], cleaned, is_study_or_thanks=True)
+        return _finish(_append_youtube_suggestion(_RULES[-1][1], cleaned, is_study_or_thanks=True))
 
     # 3) Pure short greeting (e.g. "hi", "/start") -> instant short greeting.
     if len(words) <= 3 and "?" not in cleaned and _RULES[-2][0].search(cleaned):
-        return _append_youtube_suggestion(_RULES[-2][1], cleaned, is_study_or_thanks=True)
+        return _finish(_append_youtube_suggestion(_RULES[-2][1], cleaned, is_study_or_thanks=True))
 
     # Match fallback FAQ rule if available.
     rule_match: Optional[tuple[int, str]] = None
@@ -581,16 +617,16 @@ def generate_reply(text: str, force: bool = False) -> Optional[str]:
     if not force and rule_match is None and not has_q:
         return None
 
-    # 4) PRIMARY: Gemini AI (gemini-2.5-flash) grounded on live Calicut University updates, 1-2 simple lines.
-    ai_reply = _try_gemini_reply(cleaned)
+    # 4) PRIMARY: Gemini AI grounded on live Calicut University updates, 1-2 simple lines.
+    ai_reply = _try_gemini_reply(cleaned, platform=platform)
     if ai_reply:
         is_static = STUDY_GROUP_LINK in ai_reply
-        return _append_youtube_suggestion(ai_reply, cleaned, is_study_or_thanks=is_static)
+        return _finish(_append_youtube_suggestion(ai_reply, cleaned, is_study_or_thanks=is_static))
 
     # 5) FALLBACK: Static FAQ rule or default portal message.
     if rule_match is not None:
         idx, reply = rule_match
         is_short_static = reply == STUDY_GROUP_MSG or idx == len(_RULES) - 1
-        return _append_youtube_suggestion(reply, cleaned, is_study_or_thanks=is_short_static)
+        return _finish(_append_youtube_suggestion(reply, cleaned, is_study_or_thanks=is_short_static))
 
-    return _append_youtube_suggestion(DEFAULT_FALLBACK, cleaned, is_study_or_thanks=False)
+    return _finish(_append_youtube_suggestion(DEFAULT_FALLBACK, cleaned, is_study_or_thanks=False))

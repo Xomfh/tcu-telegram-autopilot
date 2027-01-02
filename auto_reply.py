@@ -233,7 +233,7 @@ def handle_instagram_comments(
             else:
                 if not looks_like_question(text):
                     continue
-                reply = generate_reply(text, force=False)
+                reply = generate_reply(text, force=False, platform="instagram")
                 if not reply:
                     continue
 
@@ -326,7 +326,7 @@ def handle_instagram_dms(
             continue
         from ig_assistant import handle_ig_dm_command
 
-        reply = handle_ig_dm_command(text) or generate_reply(text, force=True)
+        reply = handle_ig_dm_command(text) or generate_reply(text, force=True, platform="instagram")
         if not reply:
             continue
 

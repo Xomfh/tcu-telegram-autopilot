@@ -27,8 +27,6 @@ LINKTREE_URL = "https://linktr.ee/troll_calicut_university"
 YT_CHANNEL_ID = "UCYChuvMXnfud0eDWH3Fdi7w"
 YT_CHANNEL_URL = "https://www.youtube.com/@trollcalicutuniversity"
 YT_RSS_URL = f"https://www.youtube.com/feeds/videos.xml?channel_id={YT_CHANNEL_ID}"
-TG_UG = "@Troll_Calicut_University"
-TG_PG = "@UG_PG_Entrance_Assistance_TCU"
 IG_MAX_LEN = 950
 
 _YT_CACHE: Optional[list[dict[str, str]]] = None
@@ -143,17 +141,13 @@ def match_comment_trigger(comment_text: str, post_caption: str = "") -> Optional
                 "📚 Study Material & WhatsApp Groups:\n"
                 f"{LINKTREE_URL}\n"
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
-                f"🤖 Telegram PDF Vault & Quiz Bot:\n"
-                f"• UG: {TG_UG}\n"
-                f"• PG/Entrance: {TG_PG}\n"
-                "Telegram-ൽ /notes, /quiz <topic>, /answer <doubt>, /plan <course days> എന്ന് അയക്കാം!\n"
-                "ഇവിടെ DM-ൽ 'quiz DBMS' എന്നും ചോദിക്കാം 😊"
+                "ഇവിടെ DM-ൽ 'quiz DBMS', 'answer <doubt>', അല്ലെങ്കിൽ 'plan BCom S5 7 days' എന്ന് ചോദിക്കാം 😊"
             )[:IG_MAX_LEN],
             "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & സ്റ്റഡി മെറ്റീരിയൽ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്! (ഒന്നിലധികം group-ൽ join ചെയ്യരുത്)",
             "public_fallback": (
                 f"▶️ {yt_label}: {yt_url}\n"
                 f"📚 Study Material & Groups: {LINKTREE_URL} "
-                f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
+                "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)"
             )[:IG_MAX_LEN],
         }
 
@@ -166,16 +160,13 @@ def match_comment_trigger(comment_text: str, post_caption: str = "") -> Optional
                 "🔗 Study Material & WhatsApp Groups:\n"
                 f"{LINKTREE_URL}\n"
                 "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
-                f"📲 Telegram Updates & Study Bot:\n"
-                f"• UG: {TG_UG}\n"
-                f"• PG/Entrance: {TG_PG}\n"
                 "സംശയങ്ങൾക്കും ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
             )[:IG_MAX_LEN],
             "public_ok": "DM നോക്കൂ 📩 YouTube വീഡിയോ & ലിങ്ക് ട്രീ ലിങ്കുകൾ അയച്ചിട്ടുണ്ട്!",
             "public_fallback": (
                 f"▶️ {yt_label}: {yt_url}\n"
                 f"🔗 Links & Groups: {LINKTREE_URL} "
-                f"(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!) Telegram: {TG_UG}"
+                "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)"
             )[:IG_MAX_LEN],
         }
 
@@ -203,9 +194,7 @@ def links_text(query_text: str = "") -> str:
         "📚 Study Material & WhatsApp Groups:\n"
         f"{LINKTREE_URL}\n"
         "(ഒന്നിലധികം group-ൽ join ചെയ്യരുത്!)\n\n"
-        f"🤖 PDF-കൾക്കും Interactive Quiz Polls-നും Telegram-ൽ ജോയിൻ ചെയ്യൂ:\n"
-        f"• UG: {TG_UG}\n"
-        f"• PG/Entrance: {TG_PG}"
+        "സംശയങ്ങൾക്കും ക്വിസിനും ഇവിടെ 'menu' എന്ന് അയക്കൂ 😊"
     )[:IG_MAX_LEN]
 
 
