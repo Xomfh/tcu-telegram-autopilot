@@ -197,7 +197,7 @@ def process_item(entry: dict[str, Any], token: str, owner_chat_id: str) -> bool:
     tg_sent = 0
     for target in targets:
         try:
-            send_photo_to_telegram(png_path, tg_caption, chat_id=target)
+            send_photo_to_telegram(png_path, tg_caption, chat_ids=[target])
             tg_sent += 1
         except Exception as exc:
             print(f"[WARN] Custom post Telegram send failed for target: {exc}")
